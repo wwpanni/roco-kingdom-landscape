@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.luokewangguo.h5landscape'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.luokewangguo.h5landscape'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    signingConfigs {
+        release {
+            // 公开的“社区构建”签名密钥，仅用于让自动构建出的 APK 可以直接覆盖安装。
+            // 它不是机密，也不适合用于 Google Play 等正式应用商店。
+            storeFile file('roco-dev.keystore')
+            storePassword 'roco-landscape'
+            keyAlias 'roco'
+            keyPassword 'roco-landscape'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+        warningsAsErrors false
+    }
+}

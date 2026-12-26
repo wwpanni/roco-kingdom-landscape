@@ -1,0 +1,757 @@
+package com.luokewangguo.h5landscape;
+
+import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Message;
+import android.os.SystemClock;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * 洛克王国 H5 Lite 的横屏 WebView 套壳。
+ *
+ * <p>只加载腾讯官方页面，不注入脚本、不读取账号密码。经典 Flash 版无法在手机 WebView 中运行，
+ * 因此入口固定为官方 H5 Lite：https://17roco.qq.com/h5/ 。</p>
+ */
+public class MainActivity extends Activity {
+
+    private static final String TAG = "RocoLandscape";
+    private static final String START_URL = "https://17roco.qq.com/h5/";
+    private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final long EXIT_CONFIRM_WINDOW_MS = 2000L;
+
+    private FrameLayout root;
+    private WebView webView;
+    private View loadingOverlay;
+    private View errorOverlay;
+    private TextView errorTitleView;
+    private TextView errorMessageView;
+
+    private boolean pageFailed;
+    private boolean retryNeedsRecreate;
+    private long lastBackPressedAt;
+
+    private ValueCallback<Uri[]> filePathCallback;
+    private FrameLayout popupLayer;
+    private WebView popupWebView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        configureWindow();
+        setContentView(R.layout.activity_main);
+
+        root = findViewById(R.id.root);
+        webView = findViewById(R.id.web_view);
+        loadingOverlay = findViewById(R.id.loading_overlay);
+        errorOverlay = findViewById(R.id.error_overlay);
+        errorTitleView = findViewById(R.id.error_title);
+        errorMessageView = findViewById(R.id.error_message);
+
+        applyImeInsets();
+        setupWebView();
+        setupOverlays();
+
+        webView.loadUrl(START_URL);
+        applyImmersiveMode();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void configureWindow() {
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attrs);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersiveMode() {
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.statusBars()
+                        | WindowInsets.Type.navigationBars());
+            }
+        } else {
+            window.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
+    /**
+     * 让 WebView 在软键盘弹出时缩小到键盘上方，避免输入框被遮挡。
+     * Android 11 以下交给 adjustResize 处理。
+     */
+    @TargetApi(Build.VERSION_CODES.R)
+    private void applyImeInsets() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return;
+        }
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            if (view.getPaddingBottom() != bottom) {
+                view.setPadding(view.getPaddingLeft(), view.getPaddingTop(),
+                        view.getPaddingRight(), bottom);
+            }
+            return insets;
+        });
+        root.requestApplyInsets();
+    }
+
+    private void setupOverlays() {
+        Button retryButton = findViewById(R.id.retry_button);
+        retryButton.setOnClickListener(view -> onRetryClicked());
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void applyCommonWebSettings(WebSettings settings, boolean supportMultipleWindows) {
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setLoadsImagesAutomatically(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(supportMultipleWindows);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            settings.setAlgorithmicDarkeningAllowed(false);
+        }
+
+        // 去掉 WebView 标记，让腾讯登录页按普通手机 Chrome 处理。
+        String userAgent = settings.getUserAgentString();
+        if (userAgent != null) {
+            settings.setUserAgentString(userAgent
+                    .replace("; wv", "")
+                    .replace(" Version/4.0", ""));
+        }
+    }
+
+    private void setupWebView() {
+        applyCommonWebSettings(webView.getSettings(), true);
+
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        cookieManager.setAcceptThirdPartyCookies(webView, true);
+
+        webView.setBackgroundColor(Color.BLACK);
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setWebViewClient(new GameWebViewClient());
+        webView.setWebChromeClient(new GameChromeClient());
+        webView.setDownloadListener(new GameDownloadListener());
+        webView.requestFocus();
+    }
+
+    private void showLoading() {
+        loadingOverlay.animate().cancel();
+        loadingOverlay.setAlpha(1f);
+        loadingOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void hideLoading() {
+        if (loadingOverlay.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        loadingOverlay.animate()
+                .alpha(0f)
+                .setDuration(220L)
+                .withEndAction(() -> {
+                    loadingOverlay.setVisibility(View.GONE);
+                    loadingOverlay.setAlpha(1f);
+                })
+                .start();
+    }
+
+    private void showError(String title, String message, boolean recreateOnRetry) {
+        loadingOverlay.animate().cancel();
+        loadingOverlay.setVisibility(View.GONE);
+        loadingOverlay.setAlpha(1f);
+        retryNeedsRecreate = recreateOnRetry;
+        errorTitleView.setText(title);
+        errorMessageView.setText(message);
+        errorOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void onRetryClicked() {
+        if (retryNeedsRecreate) {
+            retryNeedsRecreate = false;
+            recreate();
+            return;
+        }
+        pageFailed = false;
+        errorOverlay.setVisibility(View.GONE);
+        showLoading();
+        webView.loadUrl(START_URL);
+    }
+
+    private boolean handleUrl(WebView source, Uri uri) {
+        if (uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null) {
+            return false;
+        }
+        if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        if ("javascript".equalsIgnoreCase(scheme) || "about".equalsIgnoreCase(scheme)
+                || "data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        if ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme)) {
+            return true;
+        }
+        launchExternal(source, uri);
+        return true;
+    }
+
+    /**
+     * 拉起 QQ、微信等外部 App（例如 QQ 一键登录），找不到时回退到网页给的 browser_fallback_url。
+     */
+    private void launchExternal(WebView source, Uri uri) {
+        Intent intent = null;
+        try {
+            if ("intent".equalsIgnoreCase(uri.getScheme())) {
+                intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+                if (intent == null) {
+                    Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                intent.setComponent(null);
+                intent.setSelector(null);
+            } else {
+                intent = new Intent(Intent.ACTION_VIEW, uri);
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            }
+            startActivity(intent);
+        } catch (Exception exception) {
+            Log.w(TAG, "Unable to launch external uri: " + uri, exception);
+            String fallback = intent != null ? intent.getStringExtra("browser_fallback_url") : null;
+            if (fallback != null
+                    && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
+                source.loadUrl(fallback);
+            } else {
+                Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private final class GameWebViewClient extends WebViewClient {
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return handleUrl(view, request.getUrl());
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            return handleUrl(view, Uri.parse(url));
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            if (view == webView && !pageFailed) {
+                showLoading();
+            }
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (view == webView && !pageFailed) {
+                hideLoading();
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
+            if (view == webView && request.isForMainFrame() && !pageFailed) {
+                Log.w(TAG, "Main frame load error " + error.getErrorCode() + ": "
+                        + error.getDescription());
+                pageFailed = true;
+                showError(getString(R.string.error_title),
+                        getString(R.string.error_message_network), false);
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                                       android.net.http.SslError error) {
+            handler.cancel();
+            Toast.makeText(MainActivity.this, R.string.ssl_error, Toast.LENGTH_SHORT).show();
+        }
+
+        @TargetApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view == popupWebView) {
+                final WebView crashedPopup = view;
+                if (root != null) {
+                    root.post(() -> dismissPopup(crashedPopup));
+                } else {
+                    dismissPopup(crashedPopup);
+                }
+                return true;
+            }
+            if (view == webView) {
+                Log.w(TAG, "WebView renderer process gone");
+                pageFailed = true;
+                showError(getString(R.string.error_title_crashed),
+                        getString(R.string.error_message_crashed), true);
+            }
+            return true;
+        }
+    }
+
+    private final class GameChromeClient extends WebChromeClient {
+
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture,
+                                      Message resultMsg) {
+            if (resultMsg == null
+                    || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                return false;
+            }
+            return openPopup(resultMsg);
+        }
+
+        @Override
+        public void onCloseWindow(WebView window) {
+            final WebView closing = window;
+            if (root != null) {
+                root.post(() -> dismissPopup(closing));
+            } else {
+                dismissPopup(closing);
+            }
+        }
+
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                         FileChooserParams params) {
+            return openFileChooser(callback, params);
+        }
+    }
+
+    private final class PopupWebViewClient extends WebViewClient {
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return handleUrl(view, request.getUrl());
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            return handleUrl(view, Uri.parse(url));
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
+            if (request.isForMainFrame()) {
+                Log.w(TAG, "Popup load error " + error.getErrorCode() + ": "
+                        + error.getDescription());
+                Toast.makeText(MainActivity.this, R.string.popup_page_failed,
+                        Toast.LENGTH_SHORT).show();
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                                       android.net.http.SslError error) {
+            handler.cancel();
+            Toast.makeText(MainActivity.this, R.string.ssl_error, Toast.LENGTH_SHORT).show();
+        }
+
+        @TargetApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            final WebView crashed = view;
+            if (root != null) {
+                root.post(() -> dismissPopup(crashed));
+            } else {
+                dismissPopup(crashed);
+            }
+            Toast.makeText(MainActivity.this, R.string.popup_crashed, Toast.LENGTH_SHORT).show();
+            return true;
+        }
+    }
+
+    private final class PopupChromeClient extends WebChromeClient {
+
+        @Override
+        public void onCloseWindow(WebView window) {
+            final WebView closing = window;
+            if (root != null) {
+                root.post(() -> dismissPopup(closing));
+            } else {
+                dismissPopup(closing);
+            }
+        }
+
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                         FileChooserParams params) {
+            return openFileChooser(callback, params);
+        }
+    }
+
+    /**
+     * 处理 window.open / target="_blank"：用一层全屏 WebView 覆盖在游戏上方，
+     * 这样官方公告、客服、支付页等弹窗链接也能正常打开。
+     */
+    private boolean openPopup(Message resultMsg) {
+        closePopup();
+        if (root == null) {
+            return false;
+        }
+
+        WebView popup;
+        try {
+            popup = new WebView(this);
+        } catch (Exception exception) {
+            Log.e(TAG, "Unable to create popup WebView", exception);
+            return false;
+        }
+
+        applyCommonWebSettings(popup.getSettings(), false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true);
+        popup.setBackgroundColor(Color.WHITE);
+        popup.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        popup.setVerticalScrollBarEnabled(false);
+        popup.setHorizontalScrollBarEnabled(false);
+        popup.setWebViewClient(new PopupWebViewClient());
+        popup.setWebChromeClient(new PopupChromeClient());
+        popup.setDownloadListener(new GameDownloadListener());
+
+        FrameLayout layer = new FrameLayout(this);
+        layer.setBackgroundColor(0xF2070A22);
+        layer.setClickable(true);
+        layer.setFocusable(true);
+        layer.addView(popup, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView close = new TextView(this);
+        close.setText(R.string.popup_close);
+        close.setTextColor(Color.WHITE);
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(18), dp(8), dp(18), dp(8));
+        close.setContentDescription(getString(R.string.popup_close));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xCC0B0E2A);
+        pill.setCornerRadius(dp(22));
+        pill.setStroke(dp(1), 0x80FFD45A);
+        close.setBackground(pill);
+        close.setElevation(dp(6));
+        close.setOnClickListener(view -> closePopup());
+        FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        closeParams.setMargins(0, dp(10), dp(14), 0);
+        layer.addView(close, closeParams);
+
+        popupLayer = layer;
+        popupWebView = popup;
+        root.addView(layer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        popup.requestFocus();
+
+        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+        transport.setWebView(popup);
+        resultMsg.sendToTarget();
+        return true;
+    }
+
+    private void dismissPopup(WebView expected) {
+        if (expected != null && popupWebView != expected) {
+            return;
+        }
+        closePopup();
+    }
+
+    private void closePopup() {
+        WebView popup = popupWebView;
+        FrameLayout layer = popupLayer;
+        popupWebView = null;
+        popupLayer = null;
+        if (popup != null) {
+            popup.stopLoading();
+            if (layer != null) {
+                layer.removeView(popup);
+            }
+            popup.destroy();
+        }
+        if (layer != null && root != null) {
+            root.removeView(layer);
+        }
+        if (webView != null && !isFinishing()) {
+            webView.requestFocus();
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private boolean openFileChooser(ValueCallback<Uri[]> callback,
+                                    WebChromeClient.FileChooserParams params) {
+        if (callback == null) {
+            return false;
+        }
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        filePathCallback = callback;
+
+        Intent intent = null;
+        try {
+            if (params != null) {
+                intent = params.createIntent();
+            }
+        } catch (Exception exception) {
+            Log.w(TAG, "Unable to create file chooser intent", exception);
+        }
+        if (intent == null) {
+            intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+        }
+
+        try {
+            startActivityForResult(
+                    Intent.createChooser(intent, getString(R.string.file_chooser_title)),
+                    FILE_CHOOSER_REQUEST);
+        } catch (ActivityNotFoundException exception) {
+            filePathCallback = null;
+            callback.onReceiveValue(null);
+            Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != FILE_CHOOSER_REQUEST) {
+            return;
+        }
+        if (filePathCallback == null) {
+            return;
+        }
+        ValueCallback<Uri[]> callback = filePathCallback;
+        filePathCallback = null;
+        Uri[] results = null;
+        try {
+            results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        } catch (Exception exception) {
+            Log.w(TAG, "Unable to parse file chooser result", exception);
+        }
+        callback.onReceiveValue(results);
+    }
+
+    private final class GameDownloadListener implements DownloadListener {
+
+        @Override
+        public void onDownloadStart(String url, String userAgent, String contentDisposition,
+                                    String mimetype, long contentLength) {
+            if (url == null
+                    || !(url.startsWith("http://") || url.startsWith("https://"))) {
+                Toast.makeText(MainActivity.this, R.string.download_not_supported,
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                if (fileName == null || fileName.trim().isEmpty()) {
+                    fileName = "download.bin";
+                }
+                fileName = fileName.replace('/', '_').replace('\\', '_');
+
+                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                if (mimetype != null && !mimetype.isEmpty()) {
+                    request.setMimeType(mimetype);
+                }
+                String cookies = CookieManager.getInstance().getCookie(url);
+                if (cookies != null) {
+                    request.addRequestHeader("Cookie", cookies);
+                }
+                if (userAgent != null) {
+                    request.addRequestHeader("User-Agent", userAgent);
+                }
+                request.setTitle(fileName);
+                request.setDescription(getString(R.string.app_name));
+                request.setNotificationVisibility(
+                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                request.setAllowedOverMetered(true);
+                request.setAllowedOverRoaming(true);
+
+                // Android 10+ 可直接写入公共“下载”目录；旧系统写入应用专属目录，无需存储权限。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    request.setDestinationInExternalPublicDir(
+                            Environment.DIRECTORY_DOWNLOADS, fileName);
+                } else {
+                    request.setDestinationInExternalFilesDir(
+                            MainActivity.this, Environment.DIRECTORY_DOWNLOADS, fileName);
+                }
+
+                DownloadManager manager =
+                        (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (manager == null) {
+                    throw new IllegalStateException("DownloadManager is unavailable");
+                }
+                manager.enqueue(request);
+                Toast.makeText(MainActivity.this, R.string.download_started,
+                        Toast.LENGTH_SHORT).show();
+            } catch (Exception exception) {
+                Log.w(TAG, "Unable to start download", exception);
+                Toast.makeText(MainActivity.this, R.string.download_failed,
+                        Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
+        if (popupWebView != null) {
+            popupWebView.onResume();
+        }
+        applyImmersiveMode();
+    }
+
+    @Override
+    protected void onPause() {
+        if (popupWebView != null) {
+            popupWebView.onPause();
+        }
+        if (webView != null) {
+            webView.onPause();
+        }
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveMode();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (popupLayer != null) {
+            lastBackPressedAt = 0L;
+            closePopup();
+            return;
+        }
+        if (webView != null && webView.canGoBack()) {
+            lastBackPressedAt = 0L;
+            webView.goBack();
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastBackPressedAt <= EXIT_CONFIRM_WINDOW_MS) {
+            super.onBackPressed();
+        } else {
+            lastBackPressedAt = now;
+            Toast.makeText(this, R.string.exit_hint, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        closePopup();
+        WebView current = webView;
+        webView = null;
+        if (current != null) {
+            if (root != null) {
+                root.removeView(current);
+            }
+            current.stopLoading();
+            current.destroy();
+        }
+        super.onDestroy();
+    }
+}

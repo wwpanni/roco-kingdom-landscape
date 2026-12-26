@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#080A25</color>
+    <color name="cream">#FFF8E7</color>
+    <color name="gold">#FFD45A</color>
+    <color name="splash_bg">#0D0B33</color>
+    <color name="icon_bg">#1B2A8F</color>
+    <color name="muted_text">#B8C4F4</color>
+</resources>

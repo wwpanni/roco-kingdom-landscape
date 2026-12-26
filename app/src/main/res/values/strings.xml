@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">洛克王国横屏版</string>
+    <string name="loading_title">洛克王国</string>
+    <string name="loading_subtitle">横屏 H5 版 · 正在进入官方页面</string>
+    <string name="loading_tip">首次加载资源较多，请保持网络畅通</string>
+    <string name="loading_note">非官方套壳 · 游戏内容来自 17roco.qq.com</string>
+    <string name="error_title">页面加载失败</string>
+    <string name="error_title_crashed">页面已停止运行</string>
+    <string name="error_message_network">请检查网络连接后重试。\n如果当前网络拦截了腾讯相关域名，请切换网络后再试。</string>
+    <string name="error_message_crashed">游戏页面占用内存较高，点击重新加载继续。</string>
+    <string name="retry">重新加载</string>
+    <string name="exit_hint">再按一次返回键退出</string>
+    <string name="popup_close">关闭</string>
+    <string name="file_chooser_title">选择文件</string>
+    <string name="external_app_not_found">未找到可打开此链接的应用</string>
+    <string name="ssl_error">安全证书校验失败，已停止加载</string>
+    <string name="download_started">已开始下载，可在通知栏查看进度</string>
+    <string name="download_failed">无法开始下载</string>
+    <string name="download_not_supported">暂不支持下载此类型链接</string>
+    <string name="popup_page_failed">弹窗页面加载失败</string>
+    <string name="popup_crashed">弹窗页面已关闭</string>
+</resources>
