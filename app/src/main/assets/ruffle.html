@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>洛克王国经典版</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+    #container { position: fixed; inset: 0; background: #1b120c; }
+    ruffle-player { width: 100%; height: 100%; }
+    #fallback {
+      position: fixed; left: 0; right: 0; bottom: 10px; z-index: 10;
+      text-align: center; color: #fff; font: 13px/1.5 sans-serif;
+      text-shadow: 0 1px 2px #000; pointer-events: none; padding: 0 16px;
+    }
+  </style>
+</head>
+<body>
+<div id="container"></div>
+<div id="fallback">正在启动洛克王国经典版…</div>
+<script>
+(function () {
+  // 只把 “Missing WebSocket proxy” 转给原生层用于补齐服务器映射，其余日志留在浏览器控制台。
+  function send(level, args) {
+    try {
+      var bridge = window.RocoRuffleBridge;
+      if (!bridge) {
+        return;
+      }
+      var parts = [];
+      for (var i = 0; i < args.length; i++) {
+        var arg = args[i];
+        parts.push(typeof arg === 'string' ? arg
+          : (arg && arg.stack ? arg.stack : String(arg)));
+      }
+      var text = parts.join(' ');
+      if (text.indexOf('Missing WebSocket proxy') >= 0) {
+        bridge.onConsole(level, text);
+      }
+    } catch (ignored) {
+    }
+  }
+  ['log', 'info', 'warn', 'error', 'debug'].forEach(function (level) {
+    var original = console[level] ? console[level].bind(console) : function () {};
+    console[level] = function () {
+      send(level, arguments);
+      original.apply(console, arguments);
+    };
+  });
+})();
+(function () {
+  var fallback = document.getElementById('fallback');
+  function say(message) {
+    fallback.textContent = message;
+  }
+  function fail(message) {
+    say(message);
+    console.error('ROCO_PROTO ' + message);
+  }
+
+  fetch('/runtime.json?t=' + Date.now(), { cache: 'no-store' })
+    .then(function (response) { return response.json(); })
+    .then(function (cfg) {
+      var tokens = cfg.tokens || {};
+      if (!tokens.angel_uin || !tokens.angel_key) {
+        fail('缺少登录令牌，请重新登录');
+        return;
+      }
+      if (!cfg.wsPort) {
+        fail('本地 Socket 桥接尚未启动');
+        return;
+      }
+
+      // 手机通常按 3x 像素密度渲染，会把 960x560 的画面放大成 2670x1200 的
+      // WASM 画布，非常吃 CPU/GPU。限制 Ruffle 画布的实际渲染倍率，再由 CSS 放大显示。
+      try {
+        var realDpr = window.devicePixelRatio || 1;
+        var dprCap = Number(cfg.dprCap);
+        if (!(dprCap > 0)) {
+          dprCap = 1.5;
+        }
+        Object.defineProperty(window, 'devicePixelRatio', {
+          configurable: true,
+          get: function () { return Math.min(realDpr, dprCap); }
+        });
+      } catch (ignored) {
+      }
+
+      // 经典版 main.swf 会自己把 Stage.align 设成左上角（TL），且把 scaleMode 设成 showAll。
+      // 用 forceAlign/forceScale 锁住，默认 exactFit 铺满全屏；也可切换成等比例居中。
+      var fitMode = cfg.displayMode === 'fit';
+      window.RufflePlayer = window.RufflePlayer || {};
+      window.RufflePlayer.config = {
+        autoplay: 'on',
+        unmuteOverlay: 'hidden',
+        openUrlMode: 'deny',
+        allowNetworking: 'all',
+        warnOnUnsupportedContent: true,
+        showSwfDownload: false,
+        letterbox: 'on',
+        quality: 'low',
+        logLevel: 'warn',
+        forceAlign: true,
+        forceScale: true,
+        scale: fitMode ? 'showAll' : 'exactFit',
+        socketProxy: cfg.socketProxies || []
+      };
+      var script = document.createElement('script');
+      script.src = '/ruffle/ruffle.js';
+      script.onload = function () { startRuffle(cfg); };
+      script.onerror = function () { fail('ruffle.js 加载失败'); };
+      document.head.appendChild(script);
+    })
+    .catch(function (error) {
+      fail('读取运行配置失败: ' + (error && error.message ? error.message : error));
+    });
+
+  function hideRuffleModal(player) {
+    try {
+      var shadow = player.shadowRoot;
+      if (!shadow) {
+        return;
+      }
+      if (!shadow.getElementById('roco-hide-modal')) {
+        var style = document.createElement('style');
+        style.id = 'roco-hide-modal';
+        style.textContent = '#hardware-acceleration-modal{display:none!important}';
+        shadow.appendChild(style);
+      }
+      var modal = shadow.querySelector('#hardware-acceleration-modal');
+      if (modal) {
+        modal.classList.add('hidden');
+      }
+    } catch (ignored) {
+    }
+  }
+
+  function startRuffle(cfg) {
+    try {
+      var tokens = cfg.tokens || {};
+      var ruffle = window.RufflePlayer.newest();
+      var player = ruffle.createPlayer();
+      document.getElementById('container').appendChild(player);
+      hideRuffleModal(player);
+      setTimeout(function () { hideRuffleModal(player); }, 1200);
+      setTimeout(function () { hideRuffleModal(player); }, 3500);
+
+      var rp = player.ruffle();
+      rp.load({
+        url: 'https://res.17roco.qq.com/main.swf?' + Date.now(),
+        parameters: {
+          config: 'https://res.17roco.qq.com/Global.xml',
+          angel_uin: tokens.angel_uin || '',
+          angel_key: tokens.angel_key || '',
+          skey: tokens.skey || '',
+          pskey: tokens.pskey || ''
+        }
+      });
+      fallback.style.display = 'none';
+    } catch (error) {
+      fail('启动游戏失败: ' + (error && error.message ? error.message : error));
+    }
+  }
+})();
+</script>
+</body>
+</html>

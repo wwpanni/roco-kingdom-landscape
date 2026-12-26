@@ -2,17 +2,18 @@ plugins {
     id 'com.android.application'
 }
 
-// 本地构建默认值；GitHub Actions 会通过 -PversionCodeOverride / -PversionNameOverride 注入递增版本。
-def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '2').toString().toInteger()
-def resolvedVersionName = (project.findProperty('versionNameOverride') ?: '1.1.0').toString()
+// 本地默认值；GitHub Actions 通过 -PversionCodeOverride / -PversionNameOverride 注入版本。
+def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '100005').toString().toInteger()
+def resolvedVersionName = (project.findProperty('versionNameOverride') ?: '1.1.5').toString()
 
 android {
+    // 沿用原 H5 版 namespace/applicationId 和签名，保证已有安装可以通过应用内更新升级到经典版。
     namespace 'com.luokewangguo.h5landscape'
     compileSdk 35
 
     defaultConfig {
         applicationId 'com.luokewangguo.h5landscape'
-        minSdk 24
+        minSdk 26
         targetSdk 35
         versionCode resolvedVersionCode
         versionName resolvedVersionName
@@ -20,8 +21,7 @@ android {
 
     signingConfigs {
         release {
-            // 公开的“社区构建”签名密钥，仅用于让自动构建出的 APK 可以直接覆盖安装。
-            // 它不是机密，也不适合用于 Google Play 等正式应用商店。
+            // 与原 H5 版同一签名密钥，可直接覆盖安装/应用内升级。
             storeFile file('roco-dev.keystore')
             storePassword 'roco-landscape'
             keyAlias 'roco'
@@ -48,4 +48,11 @@ android {
         checkReleaseBuilds true
         warningsAsErrors false
     }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'org.nanohttpd:nanohttpd:2.3.1'
+    implementation 'org.java-websocket:Java-WebSocket:1.5.3'
+    implementation 'org.slf4j:slf4j-nop:1.7.36'
 }

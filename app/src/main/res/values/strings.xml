@@ -1,34 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">洛克王国横屏版</string>
-    <string name="loading_title">洛克王国</string>
-    <string name="loading_subtitle">横屏 H5 版 · 正在进入官方页面</string>
-    <string name="loading_tip">首次加载资源较多，请保持网络畅通</string>
-    <string name="loading_note">非官方套壳 · 游戏内容来自 17roco.qq.com</string>
-    <string name="error_title">页面加载失败</string>
-    <string name="error_title_crashed">页面已停止运行</string>
-    <string name="error_message_network">请检查网络连接后重试。\n如果当前网络拦截了腾讯相关域名，请切换网络后再试。</string>
-    <string name="error_message_crashed">游戏页面占用内存较高，点击重新加载继续。</string>
-    <string name="retry">重新加载</string>
-    <string name="popup_close">关闭</string>
-    <string name="file_chooser_title">选择文件</string>
-    <string name="external_app_not_found">未找到可打开此链接的应用</string>
-    <string name="ssl_error">安全证书校验失败，已停止加载</string>
-    <string name="download_started">已开始下载，可在通知栏查看进度</string>
-    <string name="download_failed">无法开始下载</string>
-    <string name="download_not_supported">暂不支持下载此类型链接</string>
-    <string name="popup_page_failed">弹窗页面加载失败</string>
-    <string name="popup_crashed">弹窗页面已关闭</string>
+    <string name="app_name">洛克王国经典版</string>
+    <string name="menu_title">%1$s v%2$s</string>
 
-    <!-- 返回键菜单 -->
-    <string name="menu_title">%1$s  v%2$s</string>
+    <!-- 登录 / 游戏 -->
+    <string name="login_starting">请登录 QQ（扫码或密码登录），成功后自动进入经典版</string>
+    <string name="login_success">已获取登录信息，正在启动经典版 Ruffle…</string>
+    <string name="menu_reload_ruffle">重新加载游戏</string>
+    <string name="menu_reload_login">重新加载登录页</string>
+    <string name="menu_relogin">重新登录</string>
+    <string name="menu_exit">退出</string>
+    <string name="error_title">出错了</string>
+    <string name="login_load_failed">登录页加载失败，请检查网络后重试。</string>
+    <string name="ruffle_load_failed">游戏页面加载失败。</string>
+    <string name="server_start_failed">本地服务启动失败，无法继续。</string>
+    <string name="learned_server">发现服务器地址 %1$s:%2$d，正在重连…</string>
+    <string name="auto_reload_limit">自动重连次数过多，请手动重新加载</string>
+    <string name="menu_display_mode">画面：%1$s（点击切换）</string>
+    <string name="menu_render_mode">渲染：%1$s（点击切换）</string>
+    <string name="display_stretch">全屏拉伸</string>
+    <string name="display_fit">等比例居中</string>
+    <string name="render_balanced">清晰</string>
+    <string name="render_performance">流畅</string>
+    <string name="display_switched">画面已切换为：%1$s</string>
+    <string name="render_switched">渲染已切换为：%1$s</string>
+    <string name="close">关闭</string>
+    <string name="retry">重试</string>
+    <string name="cancel">取消</string>
+
+    <!-- 返回键菜单：更新 -->
     <string name="menu_check_update">检查更新</string>
     <string name="menu_update_source">更新源：%1$s</string>
-    <string name="menu_web_login">网页账号/扫码登录</string>
-    <string name="menu_qq_login">手机 QQ 一键登录</string>
-    <string name="menu_refresh">刷新页面</string>
-    <string name="menu_exit">退出应用</string>
-    <string name="menu_continue">继续游戏</string>
 
     <!-- 更新源 -->
     <string name="update_source_auto">自动选择（推荐）</string>
@@ -54,17 +56,8 @@
     <string name="update_failed_title">更新失败</string>
     <string name="update_failed_message">下载或校验安装包失败，请检查网络或切换更新源后重试。</string>
     <string name="update_retry">重试</string>
-    <string name="close">关闭</string>
-    <string name="cancel">取消</string>
     <string name="update_install_permission_hint">请允许本应用安装未知来源应用，返回后将自动继续安装</string>
     <string name="update_install_permission_denied">未获得安装权限，无法完成更新</string>
     <string name="update_install_unavailable">无法调起系统安装程序，请检查系统设置</string>
     <string name="update_file_missing">安装包不存在，请重新下载更新</string>
-
-    <!-- QQ 一键登录桥接 -->
-    <string name="qq_opening">正在打开手机 QQ…</string>
-    <string name="qq_not_installed_title">无法拉起手机 QQ</string>
-    <string name="qq_not_installed_message">没有检测到可用的手机 QQ，一键登录无法继续。\n\n请安装并登录最新版手机 QQ 后重试；也可以改用“网页账号/扫码登录”，不依赖手机 QQ。</string>
-    <string name="qq_not_installed_web_login">网页账号/扫码登录</string>
-    <string name="web_login_hint">已切换到网页登录：可扫码，或点页面里的“密码登录”输入 QQ 账号密码</string>
 </resources>

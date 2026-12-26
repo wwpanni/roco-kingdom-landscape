@@ -4,28 +4,20 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DownloadManager;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Message;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -33,94 +25,128 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
-import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
-import android.webkit.URLUtil;
-import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 洛克王国 H5 Lite 的横屏 WebView 套壳。
+ * 洛克王国经典 Flash 版（Ruffle）。
  *
- * <p>只加载腾讯官方页面，不注入脚本、不读取账号密码。经典 Flash 版无法在手机 WebView 中运行，
- * 因此入口固定为官方 H5 Lite：https://17roco.qq.com/h5/ 。</p>
+ * <p>流程：</p>
+ * <ol>
+ *     <li>使用 PC 版 QQ 登录页完成 QQ 授权，从登录后的 17roco 页面/URL/Cookie 中提取
+ *         angel_uin / angel_key / skey / pskey；</li>
+ *     <li>把令牌交给本地 ruffle.html，由 Ruffle 运行官方 main.swf；</li>
+ *     <li>Ruffle 对 17roco 域名的 HTTP 请求由 WebViewClient 拦截转发并补 CORS；</li>
+ *     <li>经典版使用的原始 TCP Socket 由本地 WebSocket→TCP 桥接承载；遇到未配置的
+ *         zone 服务器地址时自动学习并重连。</li>
+ * </ol>
  */
 public class MainActivity extends Activity {
-
-    private static final String TAG = "RocoLandscape";
-    private static final String START_URL = "https://17roco.qq.com/h5/";
-    private static final int FILE_CHOOSER_REQUEST = 1001;
-    private static final int REQUEST_INSTALL_PERMISSION = 1002;
-    private static final String DEFAULT_VERSION_NAME = "1.1.0";
-    private static final long LOADING_TIMEOUT_MS = 12000L;
-    private static final long WEB_LOGIN_LOADING_TIMEOUT_MS = 5000L;
-    private static final String WEB_LOGIN_URL = "https://17roco.qq.com/h5/login.html?fromH5=1";
+    private static final String TAG = "RocoClassic";
+    private static final String LOGIN_URL = "https://17roco.qq.com/login.html";
     private static final String DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-    private static final String[] QQ_APP_PACKAGES = {
-            "com.tencent.mobileqq",
-            "com.tencent.mobileqqi",
-            "com.tencent.qqlite",
-            "com.tencent.minihd.qq",
-            "com.tencent.tim"
-    };
-    private static final String[] WECHAT_APP_PACKAGES = {"com.tencent.mm"};
-    private static final String[] QQ_SCHEMES = {
-            "wtloginmqq", "wtloginmqq3", "wtlogin", "mqq", "mqqapi",
-            "mqqopensdkapi", "mqqopensdk", "mqqwpa"
-    };
-    private static final String QQ_LOGIN_PREFS = "qq_login_prefs";
-    private static final String QQ_PENDING_URL = "pending_inner_url";
-    private static final String QQ_PENDING_AT = "pending_saved_at";
-    private static final long QQ_PENDING_TTL_MS = 10 * 60 * 1000L;
+    private static final String JS_LOGIN_BRIDGE = "RocoClassic";
+    private static final String JS_RUFFLE_BRIDGE = "RocoRuffleBridge";
+    private static final int MODE_INIT = -1;
+    private static final int MODE_LOGIN = 0;
+    private static final int MODE_RUFFLE = 1;
+    private static final long FALLBACK_SCAN_INTERVAL_MS = 1500L;
+    private static final long COOKIE_SCAN_INTERVAL_MS = 2500L;
+    private static final int MAX_AUTO_RELOADS = 10;
+    private static final int REQUEST_INSTALL_PERMISSION = 1002;
+    private static final String[] TOKEN_KEYS = {"angel_uin", "angel_key", "skey", "pskey"};
+    private static final Pattern MISSING_PROXY_PATTERN = Pattern.compile(
+            "Missing WebSocket proxy for host ([^,\\s]+), port (\\d+)");
 
     private FrameLayout root;
-    private WebView webView;
-    private View loadingOverlay;
-    private View errorOverlay;
-    private TextView errorTitleView;
-    private TextView errorMessageView;
+    private BridgeState state;
+    private StaticAssetServer assetServer;
+    private SocketBridgeServer socketServer;
+    private int httpPort;
+    private int wsPort;
+    private Handler mainHandler;
 
-    private boolean pageFailed;
-    private boolean retryNeedsRecreate;
+    private WebView loginWebView;
+    private WebView ruffleWebView;
+    private int mode = MODE_INIT;
+    private boolean destroyed;
+    private boolean switching;
+    private boolean fallbackPolling;
+    private String watcherScript;
+    private int autoReloadCount;
+    private boolean pendingLearnReload;
 
-    private ValueCallback<Uri[]> filePathCallback;
-    private FrameLayout popupLayer;
-    private WebView popupWebView;
+    private AlertDialog menuDialog;
+    private AlertDialog errorDialog;
+    private final Set<String> loggedExternalHosts = new HashSet<>();
 
     private UpdateManager updateManager;
-    private String currentVersionName = DEFAULT_VERSION_NAME;
-    private AlertDialog appMenuDialog;
+    private String currentVersionName = "1.1.5";
     private AlertDialog updateAvailableDialog;
     private AlertDialog updateDownloadDialog;
     private UpdateInfo pendingUpdateInfo;
     private ProgressBar updateProgressBar;
     private TextView updateProgressText;
-    private String mobileUserAgent;
-    private boolean webLoginInProgress;
-    private final Handler loadingHandler = new Handler(Looper.getMainLooper());
-    private final Runnable loadingTimeoutRunnable = new Runnable() {
+
+    private final Runnable fallbackScanRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!pageFailed && loadingOverlay != null
-                    && loadingOverlay.getVisibility() == View.VISIBLE) {
-                hideLoading();
+            if (destroyed || !fallbackPolling || mode != MODE_LOGIN || loginWebView == null) {
+                return;
+            }
+            if (watcherScript != null) {
+                loginWebView.evaluateJavascript(watcherScript, null);
+            }
+            mainHandler.postDelayed(this, FALLBACK_SCAN_INTERVAL_MS);
+        }
+    };
+
+    private final Runnable cookieScanRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || mode != MODE_LOGIN || switching) {
+                return;
+            }
+            checkCookiesForTokens();
+            if (!destroyed && mode == MODE_LOGIN) {
+                mainHandler.postDelayed(this, COOKIE_SCAN_INTERVAL_MS);
             }
         }
     };
@@ -130,25 +156,66 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         configureWindow();
         setContentView(R.layout.activity_main);
-
-        root = findViewById(R.id.root);
-        webView = findViewById(R.id.web_view);
-        loadingOverlay = findViewById(R.id.loading_overlay);
-        errorOverlay = findViewById(R.id.error_overlay);
-        errorTitleView = findViewById(R.id.error_title);
-        errorMessageView = findViewById(R.id.error_message);
-
+        root = findViewById(R.id.root_container);
+        state = new BridgeState(this);
+        mainHandler = new Handler(Looper.getMainLooper());
+        watcherScript = readAsset("login_token_watcher.js");
         loadAppVersion();
         updateManager = new UpdateManager(this);
         applyImeInsets();
-        setupWebView();
-        setupOverlays();
-
-        String qqCompletionUrl = consumeQqCallbackUrl(getIntent());
-        webView.loadUrl(qqCompletionUrl != null ? qqCompletionUrl : START_URL);
         applyImmersiveMode();
+
+        if (!startBridgeServers()) {
+            showErrorDialog(getString(R.string.error_title),
+                    getString(R.string.server_start_failed), null);
+            return;
+        }
+        if (state.hasTokens()) {
+            state.log("使用已保存的登录会话，跳过 QQ 登录");
+            mode = MODE_RUFFLE;
+            autoReloadCount = 0;
+            createRuffleWebView();
+        } else {
+            showLogin();
+        }
         checkForUpdates(false);
     }
+
+    private boolean startBridgeServers() {
+        try {
+            wsPort = findFreePort();
+            if (wsPort <= 0) {
+                throw new IOException("no free ws port");
+            }
+            state.setWsPort(wsPort);
+            socketServer = new SocketBridgeServer(wsPort, state);
+            socketServer.start();
+
+            assetServer = new StaticAssetServer(this, state);
+            assetServer.start(5000, false);
+            httpPort = assetServer.getHttpPort();
+            if (httpPort <= 0) {
+                throw new IOException("no http port");
+            }
+            state.log("本地服务已启动 http=127.0.0.1:" + httpPort + " ws=127.0.0.1:" + wsPort);
+            return true;
+        } catch (Exception exception) {
+            state.log("本地服务启动失败: " + exception.getClass().getSimpleName()
+                    + " " + exception.getMessage());
+            Log.e(TAG, "Unable to start local bridge servers", exception);
+            return false;
+        }
+    }
+
+    private static int findFreePort() {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return socket.getLocalPort();
+        } catch (IOException exception) {
+            return -1;
+        }
+    }
+
+    // ---------------------------------------------------------------- window / insets
 
     @SuppressWarnings("deprecation")
     private void configureWindow() {
@@ -156,7 +223,6 @@ public class MainActivity extends Activity {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
@@ -195,10 +261,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /**
-     * 让 WebView 在软键盘弹出时缩小到键盘上方，避免输入框被遮挡。
-     * Android 11 以下交给 adjustResize 处理。
-     */
     @TargetApi(Build.VERSION_CODES.R)
     private void applyImeInsets() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -215,113 +277,734 @@ public class MainActivity extends Activity {
         root.requestApplyInsets();
     }
 
-    private void setupOverlays() {
-        Button retryButton = findViewById(R.id.retry_button);
-        retryButton.setOnClickListener(view -> onRetryClicked());
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveMode();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (loginWebView != null) {
+            loginWebView.onResume();
+        }
+        if (ruffleWebView != null) {
+            ruffleWebView.onResume();
+        }
+        applyImmersiveMode();
+    }
+
+    @Override
+    protected void onPause() {
+        if (loginWebView != null) {
+            loginWebView.onPause();
+        }
+        if (ruffleWebView != null) {
+            ruffleWebView.onPause();
+        }
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    // ---------------------------------------------------------------- login
+
+    private void showLogin() {
+        if (destroyed) {
+            return;
+        }
+        dismissDialogs();
+        cancelLoginPolling();
+        pendingLearnReload = false;
+        autoReloadCount = 0;
+        fallbackPolling = false;
+        switching = true;
+
+        mode = MODE_LOGIN;
+        state.clearTokens();
+
+        WebView oldLogin = loginWebView;
+        loginWebView = null;
+        destroyWebView(oldLogin);
+        WebView oldRuffle = ruffleWebView;
+        ruffleWebView = null;
+        destroyWebView(oldRuffle);
+
+        WebView webView;
+        try {
+            webView = new WebView(this);
+        } catch (Exception exception) {
+            state.log("创建登录 WebView 失败: " + exception.getClass().getSimpleName());
+            showErrorDialog(getString(R.string.error_title),
+                    getString(R.string.login_load_failed), null);
+            switching = false;
+            return;
+        }
+        loginWebView = webView;
+        configureLoginWebView(webView);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        webView.requestFocus();
+        state.log("打开经典版 PC 登录页: " + LOGIN_URL);
+        webView.loadUrl(LOGIN_URL);
+        Toast.makeText(this, R.string.login_starting, Toast.LENGTH_LONG).show();
+        mainHandler.postDelayed(cookieScanRunnable, COOKIE_SCAN_INTERVAL_MS);
+        if (fallbackPolling) {
+            mainHandler.postDelayed(fallbackScanRunnable, FALLBACK_SCAN_INTERVAL_MS);
+        }
+        switching = false;
+    }
+
+    private void cancelLoginPolling() {
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(fallbackScanRunnable);
+            mainHandler.removeCallbacks(cookieScanRunnable);
+        }
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
+    private void configureLoginWebView(WebView webView) {
+        applyCommonWebSettings(webView.getSettings(), true);
+        webView.setBackgroundColor(Color.BLACK);
+        webView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        webView.setWebViewClient(new LoginWebViewClient());
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.addJavascriptInterface(new LoginTokenBridge(), JS_LOGIN_BRIDGE);
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        // QQ OAuth 在 iframe 中完成，登录 WebView 必须允许第三方 Cookie。
+        cookieManager.setAcceptThirdPartyCookies(webView, true);
+
+        boolean injected = false;
+        if (watcherScript != null && WebViewFeature.isFeatureSupported(
+                WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                Set<String> originRules = new HashSet<>();
+                originRules.add("https://17roco.qq.com");
+                originRules.add("https://*.17roco.qq.com");
+                originRules.add("http://17roco.qq.com");
+                originRules.add("http://*.17roco.qq.com");
+                WebViewCompat.addDocumentStartJavaScript(webView, watcherScript, originRules);
+                injected = true;
+                state.log("已启用多 frame 登录令牌监听");
+            } catch (Exception exception) {
+                state.log("文档启动脚本注入失败: " + exception.getClass().getSimpleName());
+            }
+        }
+        fallbackPolling = !injected;
+        if (fallbackPolling) {
+            state.log("使用主文档轮询提取登录令牌（WebView 不支持文档启动脚本）");
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private void applyCommonWebSettings(WebSettings settings, boolean supportMultipleWindows) {
+    private void applyCommonWebSettings(WebSettings settings, boolean allowZoom) {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setLoadsImagesAutomatically(true);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
-        settings.setSupportZoom(false);
-        settings.setBuiltInZoomControls(false);
+        settings.setSupportZoom(allowZoom);
+        settings.setBuiltInZoomControls(allowZoom);
         settings.setDisplayZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
-        settings.setSupportMultipleWindows(supportMultipleWindows);
+        settings.setSupportMultipleWindows(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setUserAgentString(DESKTOP_USER_AGENT);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             settings.setAlgorithmicDarkeningAllowed(false);
         }
+    }
 
-        // 去掉 WebView 标记，让腾讯登录页按普通手机 Chrome 处理。
-        String userAgent = settings.getUserAgentString();
-        if (userAgent != null) {
-            settings.setUserAgentString(userAgent
-                    .replace("; wv", "")
-                    .replace(" Version/4.0", ""));
+    private final class LoginTokenBridge {
+        @JavascriptInterface
+        public void onLoginTokens(final String payload) {
+            runOnUiThread(() -> handleTokenPayload(payload, "page"));
         }
     }
 
-    private void setupWebView() {
-        applyCommonWebSettings(webView.getSettings(), true);
-        mobileUserAgent = webView.getSettings().getUserAgentString();
+    private final class LoginWebViewClient extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            String scheme = uri == null ? null : uri.getScheme();
+            if (scheme == null) {
+                return false;
+            }
+            if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)
+                    || "about".equalsIgnoreCase(scheme) || "data".equalsIgnoreCase(scheme)
+                    || "blob".equalsIgnoreCase(scheme) || "javascript".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            state.log("登录页忽略外部 scheme: " + scheme + " (" + safeUrl(uri) + ")");
+            return true;
+        }
 
-        CookieManager cookieManager = CookieManager.getInstance();
-        cookieManager.setAcceptCookie(true);
-        cookieManager.setAcceptThirdPartyCookies(webView, true);
+        @Override
+        public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            if (view == loginWebView) {
+                state.log("登录页导航: " + safeUrl(url));
+            }
+        }
 
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (view != loginWebView) {
+                return;
+            }
+            if (fallbackPolling && watcherScript != null) {
+                view.evaluateJavascript(watcherScript, null);
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
+            if (view == loginWebView && request.isForMainFrame()
+                    && mode == MODE_LOGIN && !destroyed) {
+                state.log("登录页加载错误: " + error.getErrorCode() + " "
+                        + error.getDescription() + " @ " + safeUrl(request.getUrl()));
+                showErrorDialog(getString(R.string.error_title),
+                        getString(R.string.login_load_failed), () -> {
+                            if (loginWebView != null) {
+                                loginWebView.loadUrl(LOGIN_URL);
+                            }
+                        });
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                                       android.net.http.SslError error) {
+            handler.cancel();
+            state.log("登录页 SSL 校验失败: " + error.getUrl());
+        }
+
+        @TargetApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view == loginWebView) {
+                state.log("登录页 WebView 进程退出");
+                showErrorDialog(getString(R.string.error_title),
+                        getString(R.string.login_load_failed), () -> {
+                            if (!destroyed) {
+                                showLogin();
+                            }
+                        });
+            }
+            return true;
+        }
+    }
+
+    private void handleTokenPayload(String payload, String source) {
+        if (destroyed || mode != MODE_LOGIN || switching || payload == null) {
+            return;
+        }
+        try {
+            JSONObject object = new JSONObject(payload);
+            JSONObject tokens = sanitizeTokens(object.optJSONObject("tokens"));
+            if (tokens == null) {
+                return;
+            }
+            String href = object.optString("href", "");
+            state.log("从登录页提取到令牌(" + tokenPresence(tokens) + ") 来源=" + source
+                    + " 页面=" + safeUrl(unescapeJsString(href)));
+            completeLogin(tokens);
+        } catch (Exception exception) {
+            state.log("解析登录令牌失败: " + exception.getClass().getSimpleName());
+        }
+    }
+
+    private void checkCookiesForTokens() {
+        if (destroyed || mode != MODE_LOGIN || switching) {
+            return;
+        }
+        try {
+            JSONObject raw = new JSONObject();
+            String[] urls = {
+                    "https://17roco.qq.com/",
+                    "https://17roco.qq.com/main.html",
+                    "https://res.17roco.qq.com/",
+                    "https://web2.17roco.qq.com/"
+            };
+            for (String url : urls) {
+                String cookieHeader = CookieManager.getInstance().getCookie(url);
+                if (cookieHeader == null || cookieHeader.isEmpty()) {
+                    continue;
+                }
+                for (String pair : cookieHeader.split(";")) {
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0) {
+                        continue;
+                    }
+                    String name = pair.substring(0, eq).trim();
+                    String value = pair.substring(eq + 1).trim();
+                    if (isWantedCookieName(name) && !value.isEmpty()) {
+                        raw.put(name, value);
+                    }
+                }
+            }
+            JSONObject tokens = sanitizeTokens(raw);
+            if (tokens != null) {
+                state.log("从 CookieManager 提取到令牌(" + tokenPresence(tokens) + ")");
+                completeLogin(tokens);
+            }
+        } catch (Exception exception) {
+            state.log("读取 Cookie 令牌失败: " + exception.getClass().getSimpleName());
+        }
+    }
+
+    private static boolean isWantedCookieName(String name) {
+        for (String key : TOKEN_KEYS) {
+            if (key.equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 过滤模板占位符（{{angel_uin}}）、空白和非法字符；angel_uin/angel_key 必须存在。
+     */
+    private static JSONObject sanitizeTokens(JSONObject raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            JSONObject cleaned = new JSONObject();
+            for (String key : TOKEN_KEYS) {
+                String value = raw.optString(key, "").trim();
+                if (value.isEmpty()) {
+                    continue;
+                }
+                if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                    value = value.substring(1, value.length() - 1);
+                }
+                if (value.indexOf('%') >= 0) {
+                    value = Uri.decode(value);
+                }
+                if (!isValidToken(value)) {
+                    continue;
+                }
+                cleaned.put(key, value);
+            }
+            if (cleaned.optString("angel_uin", "").isEmpty()
+                    || cleaned.optString("angel_key", "").isEmpty()) {
+                return null;
+            }
+            return cleaned;
+        } catch (Exception exception) {
+            return null;
+        }
+    }
+
+    private static boolean isValidToken(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 1024) {
+            return false;
+        }
+        if (trimmed.contains("{{") || trimmed.contains("}}") || trimmed.contains("{")
+                || trimmed.contains("}")) {
+            return false;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (Character.isWhitespace(c) || c == '<' || c == '>' || c == '"' || c == '\'') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String tokenPresence(JSONObject tokens) {
+        StringBuilder builder = new StringBuilder();
+        for (String key : TOKEN_KEYS) {
+            if (builder.length() > 0) {
+                builder.append(' ');
+            }
+            builder.append(key).append('=').append(tokens.optString(key, "").isEmpty() ? "no" : "yes");
+        }
+        return builder.toString();
+    }
+
+    private void completeLogin(JSONObject tokens) {
+        if (destroyed || switching || mode != MODE_LOGIN) {
+            return;
+        }
+        switching = true;
+        cancelLoginPolling();
+        fallbackPolling = false;
+        pendingLearnReload = false;
+        autoReloadCount = 0;
+        state.setTokens(tokens);
+        mode = MODE_RUFFLE;
+        dismissDialogs();
+        WebView oldLogin = loginWebView;
+        loginWebView = null;
+        destroyWebView(oldLogin);
+        Toast.makeText(this, R.string.login_success, Toast.LENGTH_LONG).show();
+        createRuffleWebView();
+        switching = false;
+    }
+
+    // ---------------------------------------------------------------- ruffle
+
+    @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
+    private void configureRuffleWebView(WebView webView) {
+        applyCommonWebSettings(webView.getSettings(), false);
         webView.setBackgroundColor(Color.BLACK);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
-        webView.setWebViewClient(new GameWebViewClient());
-        webView.setWebChromeClient(new GameChromeClient());
-        webView.setDownloadListener(new GameDownloadListener());
+        webView.setWebViewClient(new RuffleWebViewClient());
+        webView.addJavascriptInterface(new RuffleConsoleBridge(), JS_RUFFLE_BRIDGE);
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        cookieManager.setAcceptThirdPartyCookies(webView, true);
+    }
+
+    private void createRuffleWebView() {
+        if (destroyed || httpPort <= 0) {
+            return;
+        }
+        WebView webView;
+        try {
+            webView = new WebView(this);
+        } catch (Exception exception) {
+            state.log("创建 Ruffle WebView 失败: " + exception.getClass().getSimpleName());
+            showErrorDialog(getString(R.string.error_title),
+                    getString(R.string.ruffle_load_failed), null);
+            return;
+        }
+        ruffleWebView = webView;
+        configureRuffleWebView(webView);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         webView.requestFocus();
+        String url = "http://127.0.0.1:" + httpPort + "/ruffle.html?t=" + System.currentTimeMillis();
+        state.log("加载 Ruffle 页面: http://127.0.0.1:" + httpPort + "/ruffle.html");
+        webView.loadUrl(url);
     }
 
-    private void showLoading() {
-        showLoading(LOADING_TIMEOUT_MS);
-    }
-
-    /**
-     * 显示加载遮罩；即使页面因慢资源一直不触发 onPageFinished，也会在超时后自动露出页面，
-     * 避免原生遮罩把已经渲染好的登录页/游戏页一直挡住。
-     */
-    private void showLoading(long timeoutMs) {
-        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
-        loadingHandler.postDelayed(loadingTimeoutRunnable, timeoutMs);
-        loadingOverlay.animate().cancel();
-        loadingOverlay.setAlpha(1f);
-        loadingOverlay.setVisibility(View.VISIBLE);
-    }
-
-    private void hideLoading() {
-        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
-        if (loadingOverlay.getVisibility() != View.VISIBLE) {
+    private void recreateRuffleWebView() {
+        if (destroyed || mode != MODE_RUFFLE) {
             return;
         }
-        loadingOverlay.animate()
-                .alpha(0f)
-                .setDuration(220L)
-                .withEndAction(() -> {
-                    loadingOverlay.setVisibility(View.GONE);
-                    loadingOverlay.setAlpha(1f);
+        if (!state.hasTokens()) {
+            showLogin();
+            return;
+        }
+        dismissDialogs();
+        pendingLearnReload = false;
+        WebView oldRuffle = ruffleWebView;
+        ruffleWebView = null;
+        destroyWebView(oldRuffle);
+        createRuffleWebView();
+    }
+
+    private final class RuffleConsoleBridge {
+        @JavascriptInterface
+        public void onConsole(final String level, final String text) {
+            runOnUiThread(() -> handleRuffleConsole(text));
+        }
+    }
+
+    private final class RuffleWebViewClient extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            if (uri == null) {
+                return true;
+            }
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if ("http".equalsIgnoreCase(scheme) && ("127.0.0.1".equals(host)
+                    || "localhost".equals(host))) {
+                return false;
+            }
+            if ("about".equalsIgnoreCase(scheme) || "data".equalsIgnoreCase(scheme)
+                    || "blob".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            state.log("Ruffle 拦截页面导航: " + safeUrl(uri));
+            return true;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            WebResourceResponse response = RuffleRequestProxy.intercept(state, request);
+            if (response == null && request != null && request.getUrl() != null) {
+                Uri uri = request.getUrl();
+                String scheme = uri.getScheme();
+                String host = uri.getHost();
+                if (host != null
+                        && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                        && !"127.0.0.1".equals(host) && !"localhost".equals(host)
+                        && !RuffleRequestProxy.isGameHost(host.toLowerCase(Locale.US))) {
+                    synchronized (loggedExternalHosts) {
+                        if (loggedExternalHosts.add(host.toLowerCase(Locale.US))) {
+                            state.log("Ruffle 请求未代理的外部主机(直连): " + host);
+                        }
+                    }
+                }
+            }
+            return response;
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
+            if (view == ruffleWebView && request.isForMainFrame()
+                    && mode == MODE_RUFFLE && !destroyed) {
+                state.log("Ruffle 主页面加载错误: " + error.getErrorCode() + " "
+                        + error.getDescription() + " @ " + safeUrl(request.getUrl()));
+                showErrorDialog(getString(R.string.error_title),
+                        getString(R.string.ruffle_load_failed), () -> {
+                            if (!destroyed && mode == MODE_RUFFLE) {
+                                recreateRuffleWebView();
+                            }
+                        });
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                                       android.net.http.SslError error) {
+            handler.cancel();
+            state.log("SSL 校验失败: " + error.getUrl());
+        }
+
+        @TargetApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view == ruffleWebView) {
+                state.log("Ruffle WebView 渲染进程退出");
+                showErrorDialog(getString(R.string.error_title),
+                        "Ruffle 页面进程退出，点击重试重新加载。", () -> {
+                            if (!destroyed && mode == MODE_RUFFLE) {
+                                recreateRuffleWebView();
+                            }
+                        });
+            }
+            return true;
+        }
+    }
+
+    private void handleRuffleConsole(String text) {
+        if (destroyed || mode != MODE_RUFFLE || text == null) {
+            return;
+        }
+        Matcher matcher = MISSING_PROXY_PATTERN.matcher(text);
+        if (matcher.find()) {
+            String host = matcher.group(1);
+            int port;
+            try {
+                port = Integer.parseInt(matcher.group(2));
+            } catch (NumberFormatException exception) {
+                port = -1;
+            }
+            handleMissingProxy(host, port);
+        }
+    }
+
+    private void handleMissingProxy(String host, int port) {
+        if (host == null) {
+            return;
+        }
+        String normalized = host.trim().toLowerCase(Locale.US);
+        if (!RuffleRequestProxy.isGameHost(normalized) || port < 1 || port > 65535) {
+            state.log("忽略非游戏 Socket 目标: " + normalized + ":" + port);
+            return;
+        }
+        boolean added = state.addMapping(normalized, port);
+        if (!added) {
+            return;
+        }
+        state.log("学习到服务器 Socket 地址: " + normalized + ":" + port);
+        if (autoReloadCount >= MAX_AUTO_RELOADS) {
+            state.log("自动重连次数已达上限(" + MAX_AUTO_RELOADS + ")，请手动重新加载");
+            Toast.makeText(this, R.string.auto_reload_limit, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (pendingLearnReload) {
+            return;
+        }
+        pendingLearnReload = true;
+        autoReloadCount++;
+        Toast.makeText(this, getString(R.string.learned_server, normalized, port),
+                Toast.LENGTH_SHORT).show();
+        mainHandler.postDelayed(() -> {
+            pendingLearnReload = false;
+            if (!destroyed && mode == MODE_RUFFLE) {
+                recreateRuffleWebView();
+            }
+        }, 500L);
+    }
+
+    // ---------------------------------------------------------------- menu
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        showMenu();
+    }
+
+    private static final int ACTION_CHECK_UPDATE = 1;
+    private static final int ACTION_UPDATE_SOURCE = 2;
+    private static final int ACTION_RELOAD_RUFFLE = 3;
+    private static final int ACTION_RELOAD_LOGIN = 4;
+    private static final int ACTION_RELOGIN = 5;
+    private static final int ACTION_TOGGLE_DISPLAY = 6;
+    private static final int ACTION_TOGGLE_RENDER = 7;
+    private static final int ACTION_EXIT = 8;
+
+    private void showMenu() {
+        if (destroyed) {
+            return;
+        }
+        dismissMenuDialog();
+        final List<String> labels = new ArrayList<>();
+        final List<Integer> actions = new ArrayList<>();
+        labels.add(getString(R.string.menu_check_update));
+        actions.add(ACTION_CHECK_UPDATE);
+        String sourceLabel = getString(updateManager != null
+                ? updateManager.getPreferredSource().labelResId
+                : R.string.update_source_auto);
+        labels.add(getString(R.string.menu_update_source, sourceLabel));
+        actions.add(ACTION_UPDATE_SOURCE);
+        if (mode == MODE_RUFFLE) {
+            labels.add(getString(R.string.menu_reload_ruffle));
+            actions.add(ACTION_RELOAD_RUFFLE);
+            labels.add(getString(R.string.menu_relogin));
+            actions.add(ACTION_RELOGIN);
+            labels.add(getString(R.string.menu_display_mode,
+                    getString(state.isFitDisplayMode()
+                            ? R.string.display_fit : R.string.display_stretch)));
+            actions.add(ACTION_TOGGLE_DISPLAY);
+            labels.add(getString(R.string.menu_render_mode,
+                    getString(state.isPerformanceRenderMode()
+                            ? R.string.render_performance : R.string.render_balanced)));
+            actions.add(ACTION_TOGGLE_RENDER);
+        } else if (mode == MODE_LOGIN) {
+            labels.add(getString(R.string.menu_reload_login));
+            actions.add(ACTION_RELOAD_LOGIN);
+            labels.add(getString(R.string.menu_relogin));
+            actions.add(ACTION_RELOGIN);
+        }
+        labels.add(getString(R.string.menu_exit));
+        actions.add(ACTION_EXIT);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.menu_title,
+                        getString(R.string.app_name), currentVersionName))
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    int action = actions.get(which);
+                    switch (action) {
+                        case ACTION_CHECK_UPDATE:
+                            checkForUpdates(true);
+                            break;
+                        case ACTION_UPDATE_SOURCE:
+                            showUpdateSourceDialog();
+                            break;
+                        case ACTION_RELOAD_RUFFLE:
+                            autoReloadCount = 0;
+                            recreateRuffleWebView();
+                            break;
+                        case ACTION_RELOAD_LOGIN:
+                            if (loginWebView != null) {
+                                loginWebView.loadUrl(LOGIN_URL);
+                            }
+                            break;
+                        case ACTION_RELOGIN:
+                            showLogin();
+                            break;
+                        case ACTION_TOGGLE_DISPLAY:
+                            state.toggleDisplayMode();
+                            autoReloadCount = 0;
+                            Toast.makeText(this, getString(R.string.display_switched,
+                                    getString(state.isFitDisplayMode()
+                                            ? R.string.display_fit : R.string.display_stretch)),
+                                    Toast.LENGTH_SHORT).show();
+                            recreateRuffleWebView();
+                            break;
+                        case ACTION_TOGGLE_RENDER:
+                            state.toggleRenderMode();
+                            autoReloadCount = 0;
+                            Toast.makeText(this, getString(R.string.render_switched,
+                                    getString(state.isPerformanceRenderMode()
+                                            ? R.string.render_performance : R.string.render_balanced)),
+                                    Toast.LENGTH_SHORT).show();
+                            recreateRuffleWebView();
+                            break;
+                        case ACTION_EXIT:
+                            finish();
+                            break;
+                        default:
+                            break;
+                    }
                 })
-                .start();
+                .setNegativeButton(R.string.close, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (menuDialog == d) {
+                menuDialog = null;
+            }
+        });
+        menuDialog = dialog;
+        dialog.show();
     }
 
-    private void showError(String title, String message, boolean recreateOnRetry) {
-        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
-        loadingOverlay.animate().cancel();
-        loadingOverlay.setVisibility(View.GONE);
-        loadingOverlay.setAlpha(1f);
-        retryNeedsRecreate = recreateOnRetry;
-        errorTitleView.setText(title);
-        errorMessageView.setText(message);
-        errorOverlay.setVisibility(View.VISIBLE);
-    }
-
-    private void onRetryClicked() {
-        if (retryNeedsRecreate) {
-            retryNeedsRecreate = false;
-            recreate();
-            return;
+    private void showErrorDialog(String title, String message, Runnable retry) {
+        dismissErrorDialog();
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setNegativeButton(R.string.close, null);
+        if (retry != null) {
+            builder.setPositiveButton(R.string.retry, (dialog, which) -> retry.run());
         }
-        pageFailed = false;
-        errorOverlay.setVisibility(View.GONE);
-        showLoading();
-        webView.loadUrl(START_URL);
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> {
+            if (errorDialog == d) {
+                errorDialog = null;
+            }
+        });
+        errorDialog = dialog;
+        dialog.show();
     }
+
+    private void dismissMenuDialog() {
+        AlertDialog dialog = menuDialog;
+        menuDialog = null;
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
+    private void dismissErrorDialog() {
+        AlertDialog dialog = errorDialog;
+        errorDialog = null;
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
+    private void dismissDialogs() {
+        dismissMenuDialog();
+        dismissErrorDialog();
+    }
+
+    // ---------------------------------------------------------------- updates
 
     @SuppressWarnings("deprecation")
     private void loadAppVersion() {
@@ -555,8 +1238,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, R.string.update_file_missing, Toast.LENGTH_SHORT).show();
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !getPackageManager().canRequestPackageInstalls()) {
+        if (!getPackageManager().canRequestPackageInstalls()) {
             Toast.makeText(this, R.string.update_install_permission_hint, Toast.LENGTH_LONG).show();
             try {
                 Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -572,8 +1254,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleInstallPermissionResult() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && getPackageManager().canRequestPackageInstalls()) {
+        if (getPackageManager().canRequestPackageInstalls()) {
             launchPackageInstaller();
         } else {
             Toast.makeText(this, R.string.update_install_permission_denied, Toast.LENGTH_LONG).show();
@@ -597,57 +1278,6 @@ public class MainActivity extends Activity {
             Log.w(TAG, "Unable to launch package installer", exception);
             Toast.makeText(this, R.string.update_install_unavailable, Toast.LENGTH_LONG).show();
         }
-    }
-
-    private void showAppMenu() {
-        if (isFinishing() || isDestroyed() || updateManager == null) {
-            return;
-        }
-        String sourceLabel = getString(updateManager.getPreferredSource().labelResId);
-        String[] items = new String[]{
-                getString(R.string.menu_check_update),
-                getString(R.string.menu_update_source, sourceLabel),
-                getString(R.string.menu_web_login),
-                getString(R.string.menu_qq_login),
-                getString(R.string.menu_refresh),
-                getString(R.string.menu_exit)
-        };
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.menu_title,
-                        getString(R.string.app_name), currentVersionName))
-                .setItems(items, (d, which) -> {
-                    switch (which) {
-                        case 0:
-                            checkForUpdates(true);
-                            break;
-                        case 1:
-                            showUpdateSourceDialog();
-                            break;
-                        case 2:
-                            startWebLogin();
-                            break;
-                        case 3:
-                            startMobileQqLogin();
-                            break;
-                        case 4:
-                            reloadGame();
-                            break;
-                        case 5:
-                            finish();
-                            break;
-                        default:
-                            break;
-                    }
-                })
-                .setNegativeButton(R.string.menu_continue, null)
-                .create();
-        dialog.setOnDismissListener(d -> {
-            if (appMenuDialog == d) {
-                appMenuDialog = null;
-            }
-        });
-        appMenuDialog = dialog;
-        dialog.show();
     }
 
     private void showUpdateSourceDialog() {
@@ -681,662 +1311,13 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void reloadGame() {
-        if (webView == null) {
-            return;
-        }
-        if (retryNeedsRecreate) {
-            retryNeedsRecreate = false;
-            recreate();
-            return;
-        }
-        pageFailed = false;
-        errorOverlay.setVisibility(View.GONE);
-        showLoading();
-        String currentUrl = webView.getUrl();
-        if (currentUrl != null
-                && (currentUrl.startsWith("http://") || currentUrl.startsWith("https://"))) {
-            webView.reload();
-        } else {
-            webView.loadUrl(START_URL);
-        }
-    }
-
     private void dismissUpdateDialogs() {
-        AlertDialog menu = appMenuDialog;
-        appMenuDialog = null;
-        if (menu != null) {
-            menu.dismiss();
-        }
         closeUpdateAvailableDialog();
         closeUpdateDownloadDialog();
     }
 
-    private boolean handleUrl(WebView source, Uri uri) {
-        if (uri == null) {
-            return false;
-        }
-        String scheme = uri.getScheme();
-        if (scheme == null) {
-            return false;
-        }
-        if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-            return false;
-        }
-        if ("javascript".equalsIgnoreCase(scheme) || "about".equalsIgnoreCase(scheme)
-                || "data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) {
-            return false;
-        }
-        if ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme)) {
-            return true;
-        }
-        if ("intent".equalsIgnoreCase(scheme)) {
-            return handleIntentUrl(source, uri);
-        }
-        if (handleKnownAppScheme(source, uri, scheme, null)) {
-            return true;
-        }
-        launchExternal(source, uri, null);
-        return true;
-    }
-
-    /**
-     * 处理 intent:// 链接。网页链接一律留在 WebView 内，避免被外部浏览器接管；
-     * QQ / 微信 scheme 只显式拉起对应 App。
-     */
-    private boolean handleIntentUrl(WebView source, Uri uri) {
-        Intent intent;
-        try {
-            intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
-        } catch (Exception exception) {
-            Log.w(TAG, "Unable to parse intent uri: " + uri, exception);
-            return true;
-        }
-        if (intent == null) {
-            return true;
-        }
-        Uri data = intent.getData();
-        String fallback = intent.getStringExtra("browser_fallback_url");
-        if (data != null && QqLoginUrl.isQqLoginUrl(data.toString())) {
-            launchQqOneKeyLogin(data.toString());
-            return true;
-        }
-        if (data != null && QqLoginUrl.isWebUrl(data.toString())) {
-            if (source != null) {
-                source.loadUrl(data.toString());
-            }
-            return true;
-        }
-        String dataScheme = data != null ? data.getScheme() : null;
-        if (dataScheme != null && handleKnownAppScheme(source, data, dataScheme, fallback)) {
-            return true;
-        }
-        intent.addCategory(Intent.CATEGORY_BROWSABLE);
-        intent.setComponent(null);
-        intent.setSelector(null);
-        try {
-            startActivity(intent);
-        } catch (Exception exception) {
-            Log.w(TAG, "Unable to launch intent uri: " + uri, exception);
-            loadFallbackOrToast(source, fallback);
-        }
-        return true;
-    }
-
-    /**
-     * 已知 App scheme 的显式分发。返回 false 表示不是这里负责的 scheme。
-     */
-    private boolean handleKnownAppScheme(WebView source, Uri uri, String scheme,
-                                         String fallbackUrl) {
-        if (uri == null) {
-            return false;
-        }
-        if (QqLoginUrl.isQqLoginUrl(uri.toString())) {
-            launchQqOneKeyLogin(uri.toString());
-            return true;
-        }
-        if (isQqScheme(scheme)) {
-            if (!launchAppWithPackages(uri, QQ_APP_PACKAGES)) {
-                loadFallbackOrToast(source, fallbackUrl);
-            }
-            return true;
-        }
-        if ("weixin".equalsIgnoreCase(scheme)) {
-            if (!launchAppWithPackages(uri, WECHAT_APP_PACKAGES)) {
-                loadFallbackOrToast(source, fallbackUrl);
-            }
-            return true;
-        }
-        return false;
-    }
-
-    private boolean isQqScheme(String scheme) {
-        if (scheme == null) {
-            return false;
-        }
-        for (String candidate : QQ_SCHEMES) {
-            if (candidate.equalsIgnoreCase(scheme)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 只用于 tel:、mailto:、market: 等非登录类外部链接。
-     */
-    private void launchExternal(WebView source, Uri uri, String fallbackUrl) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-            intent.addCategory(Intent.CATEGORY_BROWSABLE);
-            startActivity(intent);
-        } catch (Exception exception) {
-            Log.w(TAG, "Unable to launch external uri: " + uri, exception);
-            loadFallbackOrToast(source, fallbackUrl);
-        }
-    }
-
-    private void loadFallbackOrToast(WebView source, String fallbackUrl) {
-        if (source != null && QqLoginUrl.isWebUrl(fallbackUrl)) {
-            source.loadUrl(fallbackUrl);
-        } else {
-            Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    /**
-     * 显式指定包名拉起外部 App，绝不交给系统隐式选择浏览器。按优先级尝试 QQ 系列包名。
-     */
-    private boolean launchAppWithPackages(Uri data, String[] packages) {
-        if (data == null) {
-            return false;
-        }
-        for (String packageName : packages) {
-            Intent intent = new Intent(Intent.ACTION_VIEW, data);
-            intent.setPackage(packageName);
-            intent.addCategory(Intent.CATEGORY_BROWSABLE);
-            try {
-                startActivity(intent);
-                return true;
-            } catch (ActivityNotFoundException | SecurityException ignored) {
-                // 再试一次不带 BROWSABLE 的写法，兼容部分 QQ/TIM 版本。
-            }
-            Intent plainIntent = new Intent(Intent.ACTION_VIEW, data);
-            plainIntent.setPackage(packageName);
-            try {
-                startActivity(plainIntent);
-                return true;
-            } catch (ActivityNotFoundException | SecurityException ignored) {
-                // 继续尝试下一个包名。
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 拦截 wtloginmqq:// 一键登录：保存 jump URL，把 schemacallback 换成 rocoqq:// 后只拉起手机 QQ。
-     */
-    private void launchQqOneKeyLogin(String url) {
-        QqLoginUrl.Request request = QqLoginUrl.parse(url);
-        if (request == null) {
-            if (!launchAppWithPackages(Uri.parse(url), QQ_APP_PACKAGES)) {
-                showQqNotInstalledDialog();
-            }
-            return;
-        }
-        savePendingQqLogin(request.innerLoginUrl);
-        if (launchAppWithPackages(Uri.parse(request.qqLaunchUrl), QQ_APP_PACKAGES)) {
-            Toast.makeText(this, R.string.qq_opening, Toast.LENGTH_SHORT).show();
-        } else {
-            clearPendingQqLogin();
-            showQqNotInstalledDialog();
-        }
-    }
-
-    private void savePendingQqLogin(String innerLoginUrl) {
-        getSharedPreferences(QQ_LOGIN_PREFS, MODE_PRIVATE).edit()
-                .putString(QQ_PENDING_URL, innerLoginUrl)
-                .putLong(QQ_PENDING_AT, System.currentTimeMillis())
-                .apply();
-    }
-
-    private String takePendingQqLogin() {
-        SharedPreferences preferences = getSharedPreferences(QQ_LOGIN_PREFS, MODE_PRIVATE);
-        String url = preferences.getString(QQ_PENDING_URL, null);
-        long savedAt = preferences.getLong(QQ_PENDING_AT, 0L);
-        preferences.edit().remove(QQ_PENDING_URL).remove(QQ_PENDING_AT).apply();
-        if (url == null || url.isEmpty() || savedAt <= 0L
-                || System.currentTimeMillis() - savedAt > QQ_PENDING_TTL_MS) {
-            return null;
-        }
-        return url;
-    }
-
-    private void clearPendingQqLogin() {
-        getSharedPreferences(QQ_LOGIN_PREFS, MODE_PRIVATE).edit()
-                .remove(QQ_PENDING_URL).remove(QQ_PENDING_AT).apply();
-    }
-
-    /**
-     * QQ 通过 rocoqq:// 回调时，还原出应在 WebView 中加载的登录完成 URL。
-     */
-    private String consumeQqCallbackUrl(Intent intent) {
-        if (intent == null || intent.getData() == null) {
-            return null;
-        }
-        Uri data = intent.getData();
-        if (data.getScheme() == null
-                || !QqLoginUrl.CALLBACK_SCHEME.equalsIgnoreCase(data.getScheme())) {
-            return null;
-        }
-        String innerLoginUrl = takePendingQqLogin();
-        return QqLoginUrl.buildCompletionUrl(innerLoginUrl, data.toString());
-    }
-
-    private void handleQqCallbackIntent(Intent intent) {
-        String completionUrl = consumeQqCallbackUrl(intent);
-        if (completionUrl == null || webView == null) {
-            return;
-        }
-        if (popupLayer != null) {
-            closePopup();
-        }
-        pageFailed = false;
-        errorOverlay.setVisibility(View.GONE);
-        showLoading();
-        webView.clearHistory();
-        webView.loadUrl(completionUrl);
-    }
-
-    private void showQqNotInstalledDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.qq_not_installed_title)
-                .setMessage(R.string.qq_not_installed_message)
-                .setPositiveButton(R.string.qq_not_installed_web_login,
-                        (dialog, which) -> startWebLogin())
-                .setNegativeButton(R.string.cancel, null)
-                .show();
-    }
-
-    /**
-     * 不依赖手机 QQ 的兜底登录：用桌面 UA 打开官方 QQ 登录页，
-     * 支持“扫码登录”或点页面里的“密码登录”输入 QQ 账号密码，全程留在 App 内。
-     */
-    private void startWebLogin() {
-        if (webView == null) {
-            return;
-        }
-        if (popupLayer != null) {
-            closePopup();
-        }
-        webLoginInProgress = true;
-        webView.getSettings().setUserAgentString(DESKTOP_USER_AGENT);
-        pageFailed = false;
-        errorOverlay.setVisibility(View.GONE);
-        showLoading(WEB_LOGIN_LOADING_TIMEOUT_MS);
-        webView.clearHistory();
-        webView.loadUrl(WEB_LOGIN_URL);
-        Toast.makeText(this, R.string.web_login_hint, Toast.LENGTH_LONG).show();
-    }
-
-    private void startMobileQqLogin() {
-        if (webView == null) {
-            return;
-        }
-        if (popupLayer != null) {
-            closePopup();
-        }
-        webLoginInProgress = false;
-        restoreMobileUserAgent();
-        pageFailed = false;
-        errorOverlay.setVisibility(View.GONE);
-        showLoading();
-        webView.clearHistory();
-        webView.loadUrl(START_URL);
-    }
-
-    private void restoreMobileUserAgent() {
-        if (webView != null && mobileUserAgent != null) {
-            webView.getSettings().setUserAgentString(mobileUserAgent);
-        }
-    }
-
-    private boolean isGamePage(String url) {
-        if (url == null) {
-            return false;
-        }
-        String lower = url.toLowerCase(Locale.US);
-        int cut = lower.length();
-        int queryIndex = lower.indexOf('?');
-        if (queryIndex >= 0) {
-            cut = Math.min(cut, queryIndex);
-        }
-        int hashIndex = lower.indexOf('#');
-        if (hashIndex >= 0) {
-            cut = Math.min(cut, hashIndex);
-        }
-        String base = lower.substring(0, cut);
-        return base.equals("https://17roco.qq.com/h5/")
-                || base.equals("https://17roco.qq.com/h5")
-                || base.equals("https://res.17roco.qq.com/h5/index.html")
-                || base.equals("https://17roco.qq.com/h5/index.html");
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleQqCallbackIntent(intent);
-    }
-
-    private final class GameWebViewClient extends WebViewClient {
-
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return handleUrl(view, request.getUrl());
-        }
-
-        @SuppressWarnings("deprecation")
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            return handleUrl(view, Uri.parse(url));
-        }
-
-        @Override
-        public void onPageStarted(WebView view, String url, Bitmap favicon) {
-            if (view == webView && !pageFailed) {
-                showLoading(webLoginInProgress
-                        ? WEB_LOGIN_LOADING_TIMEOUT_MS : LOADING_TIMEOUT_MS);
-            }
-        }
-
-        @Override
-        public void onPageCommitVisible(WebView view, String url) {
-            // 网页登录页有较慢的子资源，主文档一旦可见就先撤掉原生遮罩，让二维码/密码登录框露出来。
-            if (view == webView && webLoginInProgress && !pageFailed) {
-                hideLoading();
-            }
-        }
-
-        @Override
-        public void onPageFinished(WebView view, String url) {
-            if (view == webView && !pageFailed) {
-                hideLoading();
-                if (webLoginInProgress && isGamePage(url)) {
-                    webLoginInProgress = false;
-                    restoreMobileUserAgent();
-                }
-            }
-        }
-
-        @Override
-        public void onReceivedError(WebView view, WebResourceRequest request,
-                                    WebResourceError error) {
-            if (view == webView && request.isForMainFrame() && !pageFailed) {
-                Log.w(TAG, "Main frame load error " + error.getErrorCode() + ": "
-                        + error.getDescription());
-                pageFailed = true;
-                showError(getString(R.string.error_title),
-                        getString(R.string.error_message_network), false);
-            }
-        }
-
-        @Override
-        public void onReceivedSslError(WebView view, SslErrorHandler handler,
-                                       android.net.http.SslError error) {
-            handler.cancel();
-            Toast.makeText(MainActivity.this, R.string.ssl_error, Toast.LENGTH_SHORT).show();
-        }
-
-        @TargetApi(Build.VERSION_CODES.O)
-        @Override
-        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            if (view == popupWebView) {
-                final WebView crashedPopup = view;
-                if (root != null) {
-                    root.post(() -> dismissPopup(crashedPopup));
-                } else {
-                    dismissPopup(crashedPopup);
-                }
-                return true;
-            }
-            if (view == webView) {
-                Log.w(TAG, "WebView renderer process gone");
-                pageFailed = true;
-                showError(getString(R.string.error_title_crashed),
-                        getString(R.string.error_message_crashed), true);
-            }
-            return true;
-        }
-    }
-
-    private final class GameChromeClient extends WebChromeClient {
-
-        @Override
-        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture,
-                                      Message resultMsg) {
-            if (resultMsg == null
-                    || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
-                return false;
-            }
-            return openPopup(resultMsg);
-        }
-
-        @Override
-        public void onCloseWindow(WebView window) {
-            final WebView closing = window;
-            if (root != null) {
-                root.post(() -> dismissPopup(closing));
-            } else {
-                dismissPopup(closing);
-            }
-        }
-
-        @Override
-        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
-                                         FileChooserParams params) {
-            return openFileChooser(callback, params);
-        }
-    }
-
-    private final class PopupWebViewClient extends WebViewClient {
-
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return handleUrl(view, request.getUrl());
-        }
-
-        @SuppressWarnings("deprecation")
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            return handleUrl(view, Uri.parse(url));
-        }
-
-        @Override
-        public void onReceivedError(WebView view, WebResourceRequest request,
-                                    WebResourceError error) {
-            if (request.isForMainFrame()) {
-                Log.w(TAG, "Popup load error " + error.getErrorCode() + ": "
-                        + error.getDescription());
-                Toast.makeText(MainActivity.this, R.string.popup_page_failed,
-                        Toast.LENGTH_SHORT).show();
-            }
-        }
-
-        @Override
-        public void onReceivedSslError(WebView view, SslErrorHandler handler,
-                                       android.net.http.SslError error) {
-            handler.cancel();
-            Toast.makeText(MainActivity.this, R.string.ssl_error, Toast.LENGTH_SHORT).show();
-        }
-
-        @TargetApi(Build.VERSION_CODES.O)
-        @Override
-        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            final WebView crashed = view;
-            if (root != null) {
-                root.post(() -> dismissPopup(crashed));
-            } else {
-                dismissPopup(crashed);
-            }
-            Toast.makeText(MainActivity.this, R.string.popup_crashed, Toast.LENGTH_SHORT).show();
-            return true;
-        }
-    }
-
-    private final class PopupChromeClient extends WebChromeClient {
-
-        @Override
-        public void onCloseWindow(WebView window) {
-            final WebView closing = window;
-            if (root != null) {
-                root.post(() -> dismissPopup(closing));
-            } else {
-                dismissPopup(closing);
-            }
-        }
-
-        @Override
-        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
-                                         FileChooserParams params) {
-            return openFileChooser(callback, params);
-        }
-    }
-
-    /**
-     * 处理 window.open / target="_blank"：用一层全屏 WebView 覆盖在游戏上方，
-     * 这样官方公告、客服、支付页等弹窗链接也能正常打开。
-     */
-    private boolean openPopup(Message resultMsg) {
-        closePopup();
-        if (root == null) {
-            return false;
-        }
-
-        WebView popup;
-        try {
-            popup = new WebView(this);
-        } catch (Exception exception) {
-            Log.e(TAG, "Unable to create popup WebView", exception);
-            return false;
-        }
-
-        applyCommonWebSettings(popup.getSettings(), false);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true);
-        popup.setBackgroundColor(Color.WHITE);
-        popup.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        popup.setVerticalScrollBarEnabled(false);
-        popup.setHorizontalScrollBarEnabled(false);
-        popup.setWebViewClient(new PopupWebViewClient());
-        popup.setWebChromeClient(new PopupChromeClient());
-        popup.setDownloadListener(new GameDownloadListener());
-
-        FrameLayout layer = new FrameLayout(this);
-        layer.setBackgroundColor(0xF2070A22);
-        layer.setClickable(true);
-        layer.setFocusable(true);
-        layer.addView(popup, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView close = new TextView(this);
-        close.setText(R.string.popup_close);
-        close.setTextColor(Color.WHITE);
-        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        close.setGravity(Gravity.CENTER);
-        close.setPadding(dp(18), dp(8), dp(18), dp(8));
-        close.setContentDescription(getString(R.string.popup_close));
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0xCC0B0E2A);
-        pill.setCornerRadius(dp(22));
-        pill.setStroke(dp(1), 0x80FFD45A);
-        close.setBackground(pill);
-        close.setElevation(dp(6));
-        close.setOnClickListener(view -> closePopup());
-        FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END);
-        closeParams.setMargins(0, dp(10), dp(14), 0);
-        layer.addView(close, closeParams);
-
-        popupLayer = layer;
-        popupWebView = popup;
-        root.addView(layer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        popup.requestFocus();
-
-        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-        transport.setWebView(popup);
-        resultMsg.sendToTarget();
-        return true;
-    }
-
-    private void dismissPopup(WebView expected) {
-        if (expected != null && popupWebView != expected) {
-            return;
-        }
-        closePopup();
-    }
-
-    private void closePopup() {
-        WebView popup = popupWebView;
-        FrameLayout layer = popupLayer;
-        popupWebView = null;
-        popupLayer = null;
-        if (popup != null) {
-            popup.stopLoading();
-            if (layer != null) {
-                layer.removeView(popup);
-            }
-            popup.destroy();
-        }
-        if (layer != null && root != null) {
-            root.removeView(layer);
-        }
-        if (webView != null && !isFinishing()) {
-            webView.requestFocus();
-        }
-    }
-
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private boolean openFileChooser(ValueCallback<Uri[]> callback,
-                                    WebChromeClient.FileChooserParams params) {
-        if (callback == null) {
-            return false;
-        }
-        if (filePathCallback != null) {
-            filePathCallback.onReceiveValue(null);
-            filePathCallback = null;
-        }
-        filePathCallback = callback;
-
-        Intent intent = null;
-        try {
-            if (params != null) {
-                intent = params.createIntent();
-            }
-        } catch (Exception exception) {
-            Log.w(TAG, "Unable to create file chooser intent", exception);
-        }
-        if (intent == null) {
-            intent = new Intent(Intent.ACTION_GET_CONTENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-        }
-
-        try {
-            startActivityForResult(
-                    Intent.createChooser(intent, getString(R.string.file_chooser_title)),
-                    FILE_CHOOSER_REQUEST);
-        } catch (ActivityNotFoundException exception) {
-            filePathCallback = null;
-            callback.onReceiveValue(null);
-            Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
-            return false;
-        }
-        return true;
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     @Override
@@ -1344,153 +1325,123 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_INSTALL_PERMISSION) {
             handleInstallPermissionResult();
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers / lifecycle
+
+    private void destroyWebView(WebView webView) {
+        if (webView == null) {
             return;
         }
-        if (requestCode != FILE_CHOOSER_REQUEST) {
-            return;
+        if (webView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
         }
-        if (filePathCallback == null) {
-            return;
-        }
-        ValueCallback<Uri[]> callback = filePathCallback;
-        filePathCallback = null;
-        Uri[] results = null;
         try {
-            results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            webView.stopLoading();
+            webView.setWebChromeClient(null);
+            webView.setWebViewClient(null);
+            webView.destroy();
         } catch (Exception exception) {
-            Log.w(TAG, "Unable to parse file chooser result", exception);
+            state.log("销毁 WebView 异常: " + exception.getClass().getSimpleName());
         }
-        callback.onReceiveValue(results);
     }
 
-    private final class GameDownloadListener implements DownloadListener {
-
-        @Override
-        public void onDownloadStart(String url, String userAgent, String contentDisposition,
-                                    String mimetype, long contentLength) {
-            if (url == null
-                    || !(url.startsWith("http://") || url.startsWith("https://"))) {
-                Toast.makeText(MainActivity.this, R.string.download_not_supported,
-                        Toast.LENGTH_SHORT).show();
-                return;
+    private String readAsset(String name) {
+        try (InputStream input = getAssets().open(name)) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
             }
+            return output.toString(StandardCharsets.UTF_8.name());
+        } catch (IOException exception) {
+            state.log("读取 asset 失败 " + name + ": " + exception.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static String unescapeJsString(String value) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
             try {
-                String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                if (fileName == null || fileName.trim().isEmpty()) {
-                    fileName = "download.bin";
+                Object decoded = new JSONTokener(trimmed).nextValue();
+                if (decoded instanceof String) {
+                    return (String) decoded;
                 }
-                fileName = fileName.replace('/', '_').replace('\\', '_');
-
-                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-                if (mimetype != null && !mimetype.isEmpty()) {
-                    request.setMimeType(mimetype);
-                }
-                String cookies = CookieManager.getInstance().getCookie(url);
-                if (cookies != null) {
-                    request.addRequestHeader("Cookie", cookies);
-                }
-                if (userAgent != null) {
-                    request.addRequestHeader("User-Agent", userAgent);
-                }
-                request.setTitle(fileName);
-                request.setDescription(getString(R.string.app_name));
-                request.setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                request.setAllowedOverMetered(true);
-                request.setAllowedOverRoaming(true);
-
-                // Android 10+ 可直接写入公共“下载”目录；旧系统写入应用专属目录，无需存储权限。
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    request.setDestinationInExternalPublicDir(
-                            Environment.DIRECTORY_DOWNLOADS, fileName);
-                } else {
-                    request.setDestinationInExternalFilesDir(
-                            MainActivity.this, Environment.DIRECTORY_DOWNLOADS, fileName);
-                }
-
-                DownloadManager manager =
-                        (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                if (manager == null) {
-                    throw new IllegalStateException("DownloadManager is unavailable");
-                }
-                manager.enqueue(request);
-                Toast.makeText(MainActivity.this, R.string.download_started,
-                        Toast.LENGTH_SHORT).show();
-            } catch (Exception exception) {
-                Log.w(TAG, "Unable to start download", exception);
-                Toast.makeText(MainActivity.this, R.string.download_failed,
-                        Toast.LENGTH_SHORT).show();
+            } catch (Exception ignored) {
+                // 使用原字符串。
             }
         }
+        return value;
     }
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (webView != null) {
-            webView.onResume();
+    private static String clip(String text, int max) {
+        if (text == null) {
+            return "";
         }
-        if (popupWebView != null) {
-            popupWebView.onResume();
-        }
-        applyImmersiveMode();
+        String singleLine = text.replace('\n', ' ').replace('\r', ' ');
+        return singleLine.length() > max ? singleLine.substring(0, max) + "…" : singleLine;
     }
 
-    @Override
-    protected void onPause() {
-        if (popupWebView != null) {
-            popupWebView.onPause();
+    private static String safeUrl(String url) {
+        if (url == null) {
+            return "";
         }
-        if (webView != null) {
-            webView.onPause();
-        }
-        CookieManager.getInstance().flush();
-        super.onPause();
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            applyImmersiveMode();
+        try {
+            return safeUrl(Uri.parse(url));
+        } catch (Exception exception) {
+            return "(invalid-url)";
         }
     }
 
-    @SuppressWarnings("deprecation")
-    @Override
-    public void onBackPressed() {
-        if (popupLayer != null) {
-            closePopup();
-            return;
+    private static String safeUrl(Uri uri) {
+        if (uri == null) {
+            return "";
         }
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-            return;
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (host == null) {
+            return "(no-host)";
         }
-        showAppMenu();
+        String path = uri.getPath();
+        return (scheme == null ? "" : scheme + "://") + host
+                + (path == null ? "" : path);
     }
 
     @Override
     protected void onDestroy() {
-        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
-        dismissUpdateDialogs();
+        destroyed = true;
+        if (mainHandler != null) {
+            mainHandler.removeCallbacksAndMessages(null);
+        }
         if (updateManager != null) {
             updateManager.shutdown();
             updateManager = null;
         }
-        if (filePathCallback != null) {
-            filePathCallback.onReceiveValue(null);
-            filePathCallback = null;
+        dismissUpdateDialogs();
+        dismissDialogs();
+        WebView oldLogin = loginWebView;
+        loginWebView = null;
+        destroyWebView(oldLogin);
+        WebView oldRuffle = ruffleWebView;
+        ruffleWebView = null;
+        destroyWebView(oldRuffle);
+        if (assetServer != null) {
+            assetServer.stop();
+            assetServer = null;
         }
-        closePopup();
-        WebView current = webView;
-        webView = null;
-        if (current != null) {
-            if (root != null) {
-                root.removeView(current);
+        if (socketServer != null) {
+            try {
+                socketServer.stop(200);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
             }
-            current.stopLoading();
-            current.destroy();
+            socketServer = null;
         }
         super.onDestroy();
     }

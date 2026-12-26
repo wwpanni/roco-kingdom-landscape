@@ -20,7 +20,7 @@ jobs:
   build:
     name: Build release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -35,7 +35,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # 每次构建生成单调递增的 versionCode，App 内更新靠它判断新旧。
+      # 每次构建生成单调递增的 versionCode，应用内更新靠它判断新旧。
       - name: Resolve version
         run: |
           set -euo pipefail
@@ -67,7 +67,7 @@ jobs:
             --version-code "$APP_VERSION_CODE" \
             --version-name "$APP_VERSION_NAME" \
             --output dist/update.json \
-            --notes "自动构建更新（构建 #${{ github.run_number }}，提交 ${GITHUB_SHA:0:7}）。包含最新提交的改进与修复。"
+            --notes "洛克王国经典 Flash 版（Ruffle）：自动构建（构建 #${{ github.run_number }}，提交 ${GITHUB_SHA:0:7}）。支持经典版免登录、全屏画面与流畅模式。"
           ls -lh dist
 
       - name: Upload APK artifact
@@ -81,10 +81,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # 推送到默认分支或手动运行时，更新固定的 “latest” Release。
-      # App 内更新固定读取 latest 标签下的 update.json 和 APK。
+      # 只允许 v* 标签更新线上 latest Release；普通分支推送只生成测试 Artifact。
+      # 这样以后可以先在本地/Artifact 测试，确认后再打标签发版。
       - name: Publish rolling latest release
-        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -92,23 +92,23 @@ jobs:
           set -euo pipefail
           VERSION_NAME="${APP_VERSION_NAME:-1.1.0}"
           NOTES=$(cat <<EOF
-          ## 洛克王国横屏版 · 最新自动构建
+          ## 洛克王国经典 Flash 版 · 最新构建
 
           - 应用版本：v${VERSION_NAME}（versionCode ${APP_VERSION_CODE}）
           - 构建编号：${{ github.run_number }}
           - 提交：${GITHUB_SHA:0:7}
           - 构建时间（UTC）：$(date -u '+%Y-%m-%d %H:%M')
 
-          这是基于官方 H5 Lite 页面（https://17roco.qq.com/h5/）的非官方 Android 横屏套壳。
-          完整经典 Flash 版无法在手机 WebView 中运行。
+          本应用使用 Ruffle 在 Android 上运行官网经典 Flash 版（非 H5 Lite），沿用原 H5 版包名与签名，可直接覆盖安装或通过应用内更新升级。
 
-          应用内更新：打开 App 会自动检查；也可在游戏首页按返回键 → “检查更新”。
-          更新源可在 “更新源” 中切换为自动 / GitHub 直连 / 国内加速（https://git.6666519.xyz/）。
+          主要功能：QQ 登录、免重复登录、全屏画面（可切等比例）、清晰/流畅渲染、应用内更新（支持 GitHub 直连/国内加速）。
 
-          下载后直接安装即可；每次构建使用同一签名密钥，后续新构建可以直接覆盖安装。
+          已知问题：部分人物对话弹窗关闭按钮可能无效；如遇到可按返回键重新加载游戏。
+
+          应用内更新：打开 App 会自动检查；也可按返回键 → “检查更新”。
           EOF
           )
-          TITLE="洛克王国横屏版 v${VERSION_NAME} · 最新构建"
+          TITLE="洛克王国经典版 v${VERSION_NAME} · 最新构建"
           if gh release view latest --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit latest --repo "$GH_REPO" --title "$TITLE" --notes "$NOTES" --latest
             gh release upload latest --repo "$GH_REPO" \
@@ -121,9 +121,9 @@ jobs:
               --title "$TITLE" --notes "$NOTES" --latest
           fi
 
-      # 推送形如 v1.1.0 的标签时，额外发布一个带版本号的 Release。
+      # 推送形如 v1.1.5 的标签时，额外发布一个带版本号的 Release。
       - name: Publish versioned release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -131,23 +131,19 @@ jobs:
           set -euo pipefail
           TAG="$GITHUB_REF_NAME"
           NOTES=$(cat <<EOF
-          ## 洛克王国横屏版 ${TAG}
+          ## 洛克王国经典 Flash 版 ${TAG}
 
           - 应用版本：v${APP_VERSION_NAME}（versionCode ${APP_VERSION_CODE}）
           - 构建编号：${{ github.run_number }}
           - 提交：${GITHUB_SHA:0:7}
           - 构建时间（UTC）：$(date -u '+%Y-%m-%d %H:%M')
 
-          这是基于官方 H5 Lite 页面（https://17roco.qq.com/h5/）的非官方 Android 横屏套壳。
-          完整经典 Flash 版无法在手机 WebView 中运行。
-
-          应用内更新：打开 App 会自动检查；也可在游戏首页按返回键 → “检查更新”。
-          下载后直接安装即可；每次构建使用同一签名密钥，后续新构建可以直接覆盖安装。
+          使用 Ruffle 在 Android 上运行官网经典 Flash 版；沿用原 H5 版包名与签名，可直接覆盖安装或应用内更新。
           EOF
           )
-          TITLE="洛克王国横屏版 ${TAG}"
+          TITLE="洛克王国经典版 ${TAG}"
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GH_REPO" --title "$TITLE" --notes "$NOTES" --latest
+            gh release edit "$TAG" --repo "$GH_REPO" --title "$TITLE" --notes "$NOTES"
             gh release upload "$TAG" --repo "$GH_REPO" \
               dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 \
               dist/update.json --clobber
@@ -155,7 +151,7 @@ jobs:
             gh release create "$TAG" --repo "$GH_REPO" \
               dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 \
               dist/update.json \
-              --verify-tag --title "$TITLE" --notes "$NOTES" --latest
+              --verify-tag --title "$TITLE" --notes "$NOTES"
           fi
 
       - name: Write build summary
@@ -164,9 +160,10 @@ jobs:
             echo "## APK 构建完成"
             echo ""
             echo "- 应用版本：v${APP_VERSION_NAME}（versionCode ${APP_VERSION_CODE}）"
+            echo "- 普通分支推送：仅上传 Actions Artifact，不更新线上 Release"
+            echo "- 标签发版：推送 v* 标签后更新 latest Release 并创建对应版本 Release"
             echo "- Release 下载页：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest"
-            echo "- 固定直链（默认分支/标签发布后可用）：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/RocoKingdom-Landscape.apk"
+            echo "- 固定直链（发版后可用）：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/RocoKingdom-Landscape.apk"
             echo "- 自动更新清单（latest 标签）：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/update.json"
-            echo "- 国内加速更新清单：https://git.6666519.xyz/$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/update.json"
-            echo "- Actions 构建产物：本次运行页面底部的 Artifacts → RocoKingdom-Landscape-APK"
+            echo "- 国内加速清单：https://git.6666519.xyz/$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/update.json"
           } >> "$GITHUB_STEP_SUMMARY"

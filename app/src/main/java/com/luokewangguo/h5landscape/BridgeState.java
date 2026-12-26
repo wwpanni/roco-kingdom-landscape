@@ -1,0 +1,329 @@
+package com.luokewangguo.h5landscape;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 运行期状态：登录令牌与已学习的 Socket 映射。
+ * 登录令牌通过 Android Keystore 加密保存在应用私有存储，不打印明文。
+ */
+final class BridgeState {
+    private static final String TAG = "RocoClassic";
+    private static final String PREFS = "roco_classic_bridge";
+    private static final String KEY_MAPPINGS = "learned_socket_mappings";
+    private static final String KEY_TOKENS = "session_tokens_v1";
+    private static final String[] TOKEN_KEYS = {"angel_uin", "angel_key", "skey", "pskey"};
+    private static final String KEY_DISPLAY_MODE = "display_mode";
+    private static final String KEY_RENDER_MODE = "render_mode";
+    private static final String DISPLAY_STRETCH = "stretch";
+    private static final String DISPLAY_FIT = "fit";
+    private static final String RENDER_BALANCED = "balanced";
+    private static final String RENDER_PERFORMANCE = "performance";
+    private static final int PRESEED_ZONE_COUNT = 200;
+    private static final int PRESEED_ZONE_PORT = 443;
+    private static final Pattern ZONE_HOST_PATTERN =
+            Pattern.compile("^zone(\\d+)\\.17roco\\.qq\\.com$");
+    private final SharedPreferences preferences;
+    private final Object lock = new Object();
+    // key = host:port
+    private final LinkedHashMap<String, Integer> mappings = new LinkedHashMap<>();
+    private JSONObject tokens = new JSONObject();
+    private int wsPort;
+
+    BridgeState(Context context) {
+        preferences = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        loadMappingsLocked();
+        // 经典版固定使用的服务器：目录、日志，以及常见区服 zone1~zone200:443。
+        // 其余非常见 host:port 在运行中自动学习，并按区服端口批量展开。
+        addMappingLocked("dir.17roco.qq.com", 443);
+        addMappingLocked("stat.17roco.qq.com", 443);
+        for (int zone = 1; zone <= PRESEED_ZONE_COUNT; zone++) {
+            addMappingLocked(zoneHost(zone), PRESEED_ZONE_PORT);
+        }
+        loadSavedTokensLocked();
+    }
+
+    private static String zoneHost(int zone) {
+        return "zone" + zone + ".17roco.qq.com";
+    }
+
+    void setWsPort(int port) {
+        synchronized (lock) {
+            wsPort = port;
+        }
+    }
+
+    void setTokens(JSONObject value) {
+        synchronized (lock) {
+            tokens = value == null ? new JSONObject() : value;
+            saveTokensLocked();
+        }
+    }
+
+    void clearTokens() {
+        synchronized (lock) {
+            tokens = new JSONObject();
+            preferences.edit().remove(KEY_TOKENS).commit();
+        }
+    }
+
+    private void saveTokensLocked() {
+        if (!hasTokensLocked()) {
+            preferences.edit().remove(KEY_TOKENS).commit();
+            return;
+        }
+        String encrypted = TokenVault.encrypt(tokens.toString());
+        if (encrypted == null) {
+            Log.w(TAG, "Token storage unavailable; session will not persist");
+            return;
+        }
+        preferences.edit().putString(KEY_TOKENS, encrypted).commit();
+    }
+
+    private void loadSavedTokensLocked() {
+        String stored = preferences.getString(KEY_TOKENS, null);
+        if (stored == null || stored.isEmpty()) {
+            return;
+        }
+        String json = TokenVault.decrypt(stored);
+        if (json != null) {
+            try {
+                JSONObject saved = new JSONObject(json);
+                JSONObject restored = new JSONObject();
+                for (String key : TOKEN_KEYS) {
+                    String value = saved.optString(key, "");
+                    if (!value.isEmpty()) {
+                        restored.put(key, value);
+                    }
+                }
+                if (!restored.optString("angel_uin", "").isEmpty()
+                        && !restored.optString("angel_key", "").isEmpty()) {
+                    tokens = restored;
+                    return;
+                }
+            } catch (JSONException exception) {
+                Log.w(TAG, "Unable to parse saved session tokens", exception);
+            }
+        }
+        // 密钥失效或内容损坏：删除旧会话，要求重新登录。
+        preferences.edit().remove(KEY_TOKENS).commit();
+        tokens = new JSONObject();
+    }
+
+    boolean hasTokens() {
+        synchronized (lock) {
+            return hasTokensLocked();
+        }
+    }
+
+    private boolean hasTokensLocked() {
+        return !tokens.optString("angel_uin", "").isEmpty()
+                && !tokens.optString("angel_key", "").isEmpty();
+    }
+
+    /**
+     * 学习一个新的 host:port 映射；返回 true 表示确实新增了映射。
+     */
+    boolean addMapping(String host, int port) {
+        String normalized = normalizeHost(host);
+        if (normalized == null || port < 1 || port > 65535) {
+            return false;
+        }
+        synchronized (lock) {
+            boolean changed = addMappingLocked(normalized, port);
+            // 一旦知道某个区服端口（如 zone8:443），把其他区服同端口也全部补上，
+            // 避免下次重载又因为另一个 zoneN 缺少映射而再次重载。
+            Matcher matcher = ZONE_HOST_PATTERN.matcher(normalized);
+            if (matcher.matches()) {
+                int zoneId;
+                try {
+                    zoneId = Integer.parseInt(matcher.group(1));
+                } catch (NumberFormatException exception) {
+                    zoneId = 0;
+                }
+                int maxZone = Math.max(PRESEED_ZONE_COUNT, zoneId);
+                for (int zone = 1; zone <= maxZone; zone++) {
+                    if (addMappingLocked(zoneHost(zone), port)) {
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                saveMappingsLocked();
+            }
+            return changed;
+        }
+    }
+
+    private boolean addMappingLocked(String host, int port) {
+        String key = host + ":" + port;
+        if (mappings.containsKey(key)) {
+            return false;
+        }
+        mappings.put(key, port);
+        return true;
+    }
+
+    private static String normalizeHost(String host) {
+        if (host == null) {
+            return null;
+        }
+        String normalized = host.trim().toLowerCase(Locale.US);
+        if (!normalized.equals("17roco.qq.com") && !normalized.endsWith(".17roco.qq.com")) {
+            return null;
+        }
+        return normalized;
+    }
+
+    private void loadMappingsLocked() {
+        String raw = preferences.getString(KEY_MAPPINGS, "[]");
+        try {
+            JSONArray array = new JSONArray(raw);
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                String host = normalizeHost(item.optString("host", ""));
+                int port = item.optInt("port", -1);
+                if (host != null && port > 0 && port <= 65535) {
+                    addMappingLocked(host, port);
+                }
+            }
+        } catch (JSONException exception) {
+            Log.w(TAG, "Unable to parse saved socket mappings", exception);
+        }
+    }
+
+    private void saveMappingsLocked() {
+        JSONArray array = new JSONArray();
+        for (Map.Entry<String, Integer> entry : mappings.entrySet()) {
+            String key = entry.getKey();
+            if (isPreseedMappingKey(key)) {
+                continue;
+            }
+            int separator = key.lastIndexOf(':');
+            if (separator <= 0) {
+                continue;
+            }
+            try {
+                JSONObject item = new JSONObject();
+                item.put("host", key.substring(0, separator));
+                item.put("port", entry.getValue());
+                array.put(item);
+            } catch (JSONException ignored) {
+                // host/port 都是简单值，不会失败。
+            }
+        }
+        preferences.edit().putString(KEY_MAPPINGS, array.toString()).commit();
+    }
+
+    private static boolean isPreseedMappingKey(String key) {
+        if ("dir.17roco.qq.com:443".equals(key) || "stat.17roco.qq.com:443".equals(key)) {
+            return true;
+        }
+        Matcher matcher = Pattern.compile("^zone(\\d+)\\.17roco\\.qq\\.com:443$").matcher(key);
+        if (!matcher.matches()) {
+            return false;
+        }
+        try {
+            int zone = Integer.parseInt(matcher.group(1));
+            return zone >= 1 && zone <= PRESEED_ZONE_COUNT;
+        } catch (NumberFormatException exception) {
+            return false;
+        }
+    }
+
+    String getDisplayMode() {
+        synchronized (lock) {
+            return preferences.getString(KEY_DISPLAY_MODE, DISPLAY_STRETCH);
+        }
+    }
+
+    boolean isFitDisplayMode() {
+        return DISPLAY_FIT.equals(getDisplayMode());
+    }
+
+    void toggleDisplayMode() {
+        String next = isFitDisplayMode() ? DISPLAY_STRETCH : DISPLAY_FIT;
+        synchronized (lock) {
+            preferences.edit().putString(KEY_DISPLAY_MODE, next).apply();
+        }
+    }
+
+    boolean isPerformanceRenderMode() {
+        synchronized (lock) {
+            return RENDER_PERFORMANCE.equals(
+                    preferences.getString(KEY_RENDER_MODE, RENDER_BALANCED));
+        }
+    }
+
+    void toggleRenderMode() {
+        synchronized (lock) {
+            String current = preferences.getString(KEY_RENDER_MODE, RENDER_BALANCED);
+            String next = RENDER_PERFORMANCE.equals(current)
+                    ? RENDER_BALANCED : RENDER_PERFORMANCE;
+            preferences.edit().putString(KEY_RENDER_MODE, next).apply();
+        }
+    }
+
+    float getDprCap() {
+        return isPerformanceRenderMode() ? 1.0f : 1.5f;
+    }
+
+    /**
+     * 给本地 ruffle.html 读取的运行配置，包含登录令牌和 socketProxy 列表。
+     * 只通过 127.0.0.1 本地页面提供，不写入磁盘。
+     */
+    String buildRuntimeJson() {
+        synchronized (lock) {
+            JSONObject root = new JSONObject();
+            try {
+                root.put("wsPort", wsPort);
+                root.put("tokens", tokens);
+                root.put("displayMode", getDisplayMode());
+                root.put("dprCap", getDprCap());
+                JSONArray proxies = new JSONArray();
+                for (Map.Entry<String, Integer> entry : mappings.entrySet()) {
+                    String key = entry.getKey();
+                    int separator = key.lastIndexOf(':');
+                    if (separator <= 0) {
+                        continue;
+                    }
+                    String host = key.substring(0, separator);
+                    int port = entry.getValue();
+                    JSONObject item = new JSONObject();
+                    item.put("host", host);
+                    item.put("port", port);
+                    item.put("proxyUrl", "ws://127.0.0.1:" + wsPort
+                            + "/bridge?host=" + Uri.encode(host) + "&port=" + port);
+                    proxies.put(item);
+                }
+                root.put("socketProxies", proxies);
+            } catch (JSONException exception) {
+                Log.w(TAG, "Unable to build runtime json", exception);
+            }
+            return root.toString();
+        }
+    }
+
+    void log(String message) {
+        if (message == null) {
+            return;
+        }
+        Log.i(TAG, message.length() > 700 ? message.substring(0, 700) + "…" : message);
+    }
+}
