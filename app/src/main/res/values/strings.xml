@@ -24,6 +24,8 @@
     <string name="menu_title">%1$s  v%2$s</string>
     <string name="menu_check_update">检查更新</string>
     <string name="menu_update_source">更新源：%1$s</string>
+    <string name="menu_web_login">网页账号/扫码登录</string>
+    <string name="menu_qq_login">手机 QQ 一键登录</string>
     <string name="menu_refresh">刷新页面</string>
     <string name="menu_exit">退出应用</string>
     <string name="menu_continue">继续游戏</string>
@@ -61,7 +63,8 @@
 
     <!-- QQ 一键登录桥接 -->
     <string name="qq_opening">正在打开手机 QQ…</string>
-    <string name="qq_not_installed_title">未检测到手机 QQ</string>
-    <string name="qq_not_installed_message">一键登录需要安装并登录手机 QQ。\n\n请先安装最新版手机 QQ，再返回本应用点击“一键登录”。</string>
-    <string name="qq_not_installed_ok">知道了</string>
+    <string name="qq_not_installed_title">无法拉起手机 QQ</string>
+    <string name="qq_not_installed_message">没有检测到可用的手机 QQ，一键登录无法继续。\n\n请安装并登录最新版手机 QQ 后重试；也可以改用“网页账号/扫码登录”，不依赖手机 QQ。</string>
+    <string name="qq_not_installed_web_login">网页账号/扫码登录</string>
+    <string name="web_login_hint">已切换到网页登录：可扫码，或点页面里的“密码登录”输入 QQ 账号密码</string>
 </resources>

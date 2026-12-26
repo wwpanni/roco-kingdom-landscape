@@ -65,6 +65,10 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int REQUEST_INSTALL_PERMISSION = 1002;
     private static final String DEFAULT_VERSION_NAME = "1.1.0";
+    private static final String WEB_LOGIN_URL = "https://17roco.qq.com/h5/login.html?fromH5=1";
+    private static final String DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private static final String[] QQ_APP_PACKAGES = {
             "com.tencent.mobileqq",
             "com.tencent.mobileqqi",
@@ -104,6 +108,8 @@ public class MainActivity extends Activity {
     private UpdateInfo pendingUpdateInfo;
     private ProgressBar updateProgressBar;
     private TextView updateProgressText;
+    private String mobileUserAgent;
+    private boolean webLoginInProgress;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -233,6 +239,7 @@ public class MainActivity extends Activity {
 
     private void setupWebView() {
         applyCommonWebSettings(webView.getSettings(), true);
+        mobileUserAgent = webView.getSettings().getUserAgentString();
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -574,6 +581,8 @@ public class MainActivity extends Activity {
         String[] items = new String[]{
                 getString(R.string.menu_check_update),
                 getString(R.string.menu_update_source, sourceLabel),
+                getString(R.string.menu_web_login),
+                getString(R.string.menu_qq_login),
                 getString(R.string.menu_refresh),
                 getString(R.string.menu_exit)
         };
@@ -589,9 +598,15 @@ public class MainActivity extends Activity {
                             showUpdateSourceDialog();
                             break;
                         case 2:
-                            reloadGame();
+                            startWebLogin();
                             break;
                         case 3:
+                            startMobileQqLogin();
+                            break;
+                        case 4:
+                            reloadGame();
+                            break;
+                        case 5:
                             finish();
                             break;
                         default:
@@ -911,8 +926,74 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.qq_not_installed_title)
                 .setMessage(R.string.qq_not_installed_message)
-                .setPositiveButton(R.string.qq_not_installed_ok, null)
+                .setPositiveButton(R.string.qq_not_installed_web_login,
+                        (dialog, which) -> startWebLogin())
+                .setNegativeButton(R.string.cancel, null)
                 .show();
+    }
+
+    /**
+     * 不依赖手机 QQ 的兜底登录：用桌面 UA 打开官方 QQ 登录页，
+     * 支持“扫码登录”或点页面里的“密码登录”输入 QQ 账号密码，全程留在 App 内。
+     */
+    private void startWebLogin() {
+        if (webView == null) {
+            return;
+        }
+        if (popupLayer != null) {
+            closePopup();
+        }
+        webLoginInProgress = true;
+        webView.getSettings().setUserAgentString(DESKTOP_USER_AGENT);
+        pageFailed = false;
+        errorOverlay.setVisibility(View.GONE);
+        showLoading();
+        webView.clearHistory();
+        webView.loadUrl(WEB_LOGIN_URL);
+        Toast.makeText(this, R.string.web_login_hint, Toast.LENGTH_LONG).show();
+    }
+
+    private void startMobileQqLogin() {
+        if (webView == null) {
+            return;
+        }
+        if (popupLayer != null) {
+            closePopup();
+        }
+        webLoginInProgress = false;
+        restoreMobileUserAgent();
+        pageFailed = false;
+        errorOverlay.setVisibility(View.GONE);
+        showLoading();
+        webView.clearHistory();
+        webView.loadUrl(START_URL);
+    }
+
+    private void restoreMobileUserAgent() {
+        if (webView != null && mobileUserAgent != null) {
+            webView.getSettings().setUserAgentString(mobileUserAgent);
+        }
+    }
+
+    private boolean isGamePage(String url) {
+        if (url == null) {
+            return false;
+        }
+        String lower = url.toLowerCase(Locale.US);
+        int cut = lower.length();
+        int queryIndex = lower.indexOf('?');
+        if (queryIndex >= 0) {
+            cut = Math.min(cut, queryIndex);
+        }
+        int hashIndex = lower.indexOf('#');
+        if (hashIndex >= 0) {
+            cut = Math.min(cut, hashIndex);
+        }
+        String base = lower.substring(0, cut);
+        return base.equals("https://17roco.qq.com/h5/")
+                || base.equals("https://17roco.qq.com/h5")
+                || base.equals("https://res.17roco.qq.com/h5/index.html")
+                || base.equals("https://17roco.qq.com/h5/index.html");
     }
 
     @Override
@@ -946,6 +1027,10 @@ public class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             if (view == webView && !pageFailed) {
                 hideLoading();
+                if (webLoginInProgress && isGamePage(url)) {
+                    webLoginInProgress = false;
+                    restoreMobileUserAgent();
+                }
             }
         }
 
