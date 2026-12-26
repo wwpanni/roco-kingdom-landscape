@@ -62,12 +62,16 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/RocoKingdom-Landscape.apk
           (cd dist && sha256sum RocoKingdom-Landscape.apk > RocoKingdom-Landscape.apk.sha256)
+          NOTES="$(cat RELEASE_NOTES.md 2>/dev/null || true)"
+          if [ -z "$NOTES" ]; then
+            NOTES="包含最新改进与修复，建议在 Wi-Fi 环境下更新。"
+          fi
           python3 scripts/update_manifest.py \
             --apk dist/RocoKingdom-Landscape.apk \
             --version-code "$APP_VERSION_CODE" \
             --version-name "$APP_VERSION_NAME" \
             --output dist/update.json \
-            --notes "洛克王国经典 Flash 版（Ruffle）：自动构建（构建 #${{ github.run_number }}，提交 ${GITHUB_SHA:0:7}）。支持经典版免登录、全屏画面与流畅模式。"
+            --notes "$NOTES"
           ls -lh dist
 
       - name: Upload APK artifact
@@ -91,21 +95,25 @@ jobs:
         run: |
           set -euo pipefail
           VERSION_NAME="${APP_VERSION_NAME:-1.1.0}"
+          RELEASE_NOTES="$(cat RELEASE_NOTES.md 2>/dev/null || true)"
+          if [ -z "$RELEASE_NOTES" ]; then
+            RELEASE_NOTES="包含最新改进与修复，建议在 Wi-Fi 环境下更新。"
+          fi
           NOTES=$(cat <<EOF
-          ## 洛克王国经典 Flash 版 · 最新构建
+          ## 洛克王国经典版 v${VERSION_NAME} · 最新构建
+
+          ${RELEASE_NOTES}
+
+          ---
 
           - 应用版本：v${VERSION_NAME}（versionCode ${APP_VERSION_CODE}）
           - 构建编号：${{ github.run_number }}
           - 提交：${GITHUB_SHA:0:7}
           - 构建时间（UTC）：$(date -u '+%Y-%m-%d %H:%M')
 
-          本应用使用 Ruffle 在 Android 上运行官网经典 Flash 版（非 H5 Lite），沿用原 H5 版包名与签名，可直接覆盖安装或通过应用内更新升级。
+          本应用使用 Ruffle 在 Android 上运行官网经典 Flash 版，沿用原 H5 版包名与签名，可直接覆盖安装或通过应用内更新升级。
 
-          主要功能：QQ 登录、免重复登录、全屏画面（可切等比例）、清晰/流畅渲染、应用内更新（支持 GitHub 直连/国内加速）。
-
-          已知问题：部分人物对话弹窗关闭按钮可能无效；如遇到可按返回键重新加载游戏。
-
-          应用内更新：打开 App 会自动检查；也可按返回键 → “检查更新”。
+          应用内更新：打开 App 会自动检查；也可按返回键 → “检查更新”。更新源支持自动 / GitHub 直连 / 国内加速。
           EOF
           )
           TITLE="洛克王国经典版 v${VERSION_NAME} · 最新构建"
@@ -130,8 +138,16 @@ jobs:
         run: |
           set -euo pipefail
           TAG="$GITHUB_REF_NAME"
+          RELEASE_NOTES="$(cat RELEASE_NOTES.md 2>/dev/null || true)"
+          if [ -z "$RELEASE_NOTES" ]; then
+            RELEASE_NOTES="包含最新改进与修复，建议在 Wi-Fi 环境下更新。"
+          fi
           NOTES=$(cat <<EOF
           ## 洛克王国经典 Flash 版 ${TAG}
+
+          ${RELEASE_NOTES}
+
+          ---
 
           - 应用版本：v${APP_VERSION_NAME}（versionCode ${APP_VERSION_CODE}）
           - 构建编号：${{ github.run_number }}

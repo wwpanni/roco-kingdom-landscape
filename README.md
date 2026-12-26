@@ -37,6 +37,9 @@
   - 更新固定的 `latest` Release（供应用内更新使用）；
   - 创建带版本号的 Release（例如 `v1.1.5`）。
 - 后续发版流程：本地/测试 Artifact 验证通过 → 用户确认 → 推送版本标签。
+- 每次发版前先更新根目录 `RELEASE_NOTES.md`；工作流会把它写入 `update.json` 的
+  `notes` 和 GitHub Release 说明，App 的“发现新版本”弹窗中会显示为
+  “更新说明 / 更新日志”。
 
 ## 构建
 
