@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
+// 本地构建默认值；GitHub Actions 会通过 -PversionCodeOverride / -PversionNameOverride 注入递增版本。
+def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '2').toString().toInteger()
+def resolvedVersionName = (project.findProperty('versionNameOverride') ?: '1.1.0').toString()
+
 android {
     namespace 'com.luokewangguo.h5landscape'
     compileSdk 35
@@ -10,8 +14,8 @@ android {
         applicationId 'com.luokewangguo.h5landscape'
         minSdk 24
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
     }
 
     signingConfigs {

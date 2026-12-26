@@ -3,9 +3,14 @@ package com.luokewangguo.h5landscape;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -14,7 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
-import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -38,8 +43,13 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.io.File;
+import java.util.Locale;
 
 /**
  * 洛克王国 H5 Lite 的横屏 WebView 套壳。
@@ -52,7 +62,8 @@ public class MainActivity extends Activity {
     private static final String TAG = "RocoLandscape";
     private static final String START_URL = "https://17roco.qq.com/h5/";
     private static final int FILE_CHOOSER_REQUEST = 1001;
-    private static final long EXIT_CONFIRM_WINDOW_MS = 2000L;
+    private static final int REQUEST_INSTALL_PERMISSION = 1002;
+    private static final String DEFAULT_VERSION_NAME = "1.1.0";
 
     private FrameLayout root;
     private WebView webView;
@@ -63,11 +74,19 @@ public class MainActivity extends Activity {
 
     private boolean pageFailed;
     private boolean retryNeedsRecreate;
-    private long lastBackPressedAt;
 
     private ValueCallback<Uri[]> filePathCallback;
     private FrameLayout popupLayer;
     private WebView popupWebView;
+
+    private UpdateManager updateManager;
+    private String currentVersionName = DEFAULT_VERSION_NAME;
+    private AlertDialog appMenuDialog;
+    private AlertDialog updateAvailableDialog;
+    private AlertDialog updateDownloadDialog;
+    private UpdateInfo pendingUpdateInfo;
+    private ProgressBar updateProgressBar;
+    private TextView updateProgressText;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -82,12 +101,15 @@ public class MainActivity extends Activity {
         errorTitleView = findViewById(R.id.error_title);
         errorMessageView = findViewById(R.id.error_message);
 
+        loadAppVersion();
+        updateManager = new UpdateManager(this);
         applyImeInsets();
         setupWebView();
         setupOverlays();
 
         webView.loadUrl(START_URL);
         applyImmersiveMode();
+        checkForUpdates(false);
     }
 
     @SuppressWarnings("deprecation")
@@ -248,6 +270,387 @@ public class MainActivity extends Activity {
         errorOverlay.setVisibility(View.GONE);
         showLoading();
         webView.loadUrl(START_URL);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void loadAppVersion() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info.versionName != null && !info.versionName.trim().isEmpty()) {
+                currentVersionName = info.versionName.trim();
+            }
+        } catch (PackageManager.NameNotFoundException exception) {
+            Log.w(TAG, "Unable to read current version name", exception);
+        }
+    }
+
+    private void checkForUpdates(boolean userInitiated) {
+        if (updateManager == null) {
+            return;
+        }
+        if (updateManager.isDownloading()) {
+            if (userInitiated) {
+                Toast.makeText(this, R.string.update_downloading, Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (updateManager.isChecking()) {
+            if (userInitiated) {
+                Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        boolean started = updateManager.checkForUpdates(result -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (result.update != null) {
+                showUpdateAvailableDialog(result.update);
+            } else if (userInitiated) {
+                int message = result.upToDate ? R.string.update_latest
+                        : R.string.update_check_failed;
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            }
+        });
+        if (started && userInitiated) {
+            Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showUpdateAvailableDialog(UpdateInfo info) {
+        closeUpdateAvailableDialog();
+        pendingUpdateInfo = info;
+        String sourceLabel = getString(info.source.labelResId);
+        String message = getString(R.string.update_available_message,
+                currentVersionName, info.versionName, sourceLabel,
+                formatSize(info.size), info.notes);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.update_available_title, info.versionName))
+                .setMessage(message)
+                .setPositiveButton(R.string.update_now, (d, which) -> startUpdateDownload(info))
+                .setNegativeButton(R.string.update_later, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (updateAvailableDialog == d) {
+                updateAvailableDialog = null;
+            }
+        });
+        updateAvailableDialog = dialog;
+        dialog.show();
+    }
+
+    private void closeUpdateAvailableDialog() {
+        AlertDialog dialog = updateAvailableDialog;
+        updateAvailableDialog = null;
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes >= 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L) {
+            return String.format(Locale.US, "%d KB", Math.max(1L, Math.round(bytes / 1024.0)));
+        }
+        return bytes + " B";
+    }
+
+    private void startUpdateDownload(UpdateInfo info) {
+        if (info == null || updateManager == null) {
+            return;
+        }
+        if (updateManager.isDownloading()) {
+            Toast.makeText(this, R.string.update_downloading, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (updateManager.isChecking()) {
+            Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        pendingUpdateInfo = info;
+        showUpdateDownloadDialog(info);
+        boolean started = updateManager.downloadUpdate(info, new UpdateManager.DownloadCallback() {
+            @Override
+            public void onProgress(int percent, long downloaded, long total) {
+                if (updateDownloadDialog != null) {
+                    updateDownloadProgress(percent, total);
+                }
+            }
+
+            @Override
+            public void onSuccess(File apkFile) {
+                // 如果用户已经在完成前取消并关闭了下载框，则不要继续安装。
+                if (isFinishing() || isDestroyed() || updateDownloadDialog == null) {
+                    return;
+                }
+                closeUpdateDownloadDialog();
+                installUpdate(apkFile);
+            }
+
+            @Override
+            public void onError(String message, boolean cancelled) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                closeUpdateDownloadDialog();
+                if (!cancelled) {
+                    showUpdateFailedDialog();
+                }
+            }
+        });
+        if (!started) {
+            closeUpdateDownloadDialog();
+            Toast.makeText(this, R.string.update_failed_message, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showUpdateDownloadDialog(UpdateInfo info) {
+        closeUpdateDownloadDialog();
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int horizontalPadding = dp(24);
+        container.setPadding(horizontalPadding, dp(8), horizontalPadding, dp(4));
+
+        TextView status = new TextView(this);
+        status.setText(R.string.update_download_connecting);
+        status.setTextColor(getColor(R.color.cream));
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        container.addView(status, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ProgressBar progressBar = new ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setIndeterminate(true);
+        progressBar.setMax(100);
+        progressBar.setProgressTintList(ColorStateList.valueOf(getColor(R.color.gold)));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        progressParams.topMargin = dp(16);
+        container.addView(progressBar, progressParams);
+
+        updateProgressBar = progressBar;
+        updateProgressText = status;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.update_downloading_title, info.versionName))
+                .setView(container)
+                .setNegativeButton(R.string.cancel, (d, which) -> {
+                    if (updateManager != null) {
+                        updateManager.cancelDownload();
+                    }
+                })
+                .setOnCancelListener(d -> {
+                    if (updateManager != null) {
+                        updateManager.cancelDownload();
+                    }
+                })
+                .create();
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnDismissListener(d -> {
+            if (updateDownloadDialog == d) {
+                updateDownloadDialog = null;
+                updateProgressBar = null;
+                updateProgressText = null;
+            }
+        });
+        updateDownloadDialog = dialog;
+        dialog.show();
+    }
+
+    private void updateDownloadProgress(int percent, long total) {
+        if (updateProgressBar == null) {
+            return;
+        }
+        if (total > 0 && percent >= 0) {
+            updateProgressBar.setIndeterminate(false);
+            updateProgressBar.setProgress(Math.max(0, Math.min(100, percent)));
+            if (updateProgressText != null) {
+                updateProgressText.setText(percent >= 100
+                        ? getString(R.string.update_verifying)
+                        : getString(R.string.update_download_progress, percent));
+            }
+        } else {
+            updateProgressBar.setIndeterminate(true);
+        }
+    }
+
+    private void closeUpdateDownloadDialog() {
+        AlertDialog dialog = updateDownloadDialog;
+        updateDownloadDialog = null;
+        updateProgressBar = null;
+        updateProgressText = null;
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
+    private void showUpdateFailedDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.update_failed_title)
+                .setMessage(R.string.update_failed_message)
+                .setPositiveButton(R.string.update_retry, (d, which) -> {
+                    if (pendingUpdateInfo != null) {
+                        startUpdateDownload(pendingUpdateInfo);
+                    }
+                })
+                .setNegativeButton(R.string.close, null)
+                .show();
+    }
+
+    private void installUpdate(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) {
+            Toast.makeText(this, R.string.update_file_missing, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this, R.string.update_install_permission_hint, Toast.LENGTH_LONG).show();
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivityForResult(intent, REQUEST_INSTALL_PERMISSION);
+            } catch (RuntimeException exception) {
+                Log.w(TAG, "Unable to open install permission settings", exception);
+                Toast.makeText(this, R.string.update_install_unavailable, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        launchPackageInstaller();
+    }
+
+    private void handleInstallPermissionResult() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && getPackageManager().canRequestPackageInstalls()) {
+            launchPackageInstaller();
+        } else {
+            Toast.makeText(this, R.string.update_install_permission_denied, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void launchPackageInstaller() {
+        File apkFile = UpdateFileProvider.getApkFile(this);
+        if (!apkFile.exists()) {
+            Toast.makeText(this, R.string.update_file_missing, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Uri apkUri = UpdateFileProvider.getApkUri(this);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri("update.apk", apkUri));
+        try {
+            startActivity(intent);
+        } catch (RuntimeException exception) {
+            Log.w(TAG, "Unable to launch package installer", exception);
+            Toast.makeText(this, R.string.update_install_unavailable, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showAppMenu() {
+        if (isFinishing() || isDestroyed() || updateManager == null) {
+            return;
+        }
+        String sourceLabel = getString(updateManager.getPreferredSource().labelResId);
+        String[] items = new String[]{
+                getString(R.string.menu_check_update),
+                getString(R.string.menu_update_source, sourceLabel),
+                getString(R.string.menu_refresh),
+                getString(R.string.menu_exit)
+        };
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.menu_title,
+                        getString(R.string.app_name), currentVersionName))
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0:
+                            checkForUpdates(true);
+                            break;
+                        case 1:
+                            showUpdateSourceDialog();
+                            break;
+                        case 2:
+                            reloadGame();
+                            break;
+                        case 3:
+                            finish();
+                            break;
+                        default:
+                            break;
+                    }
+                })
+                .setNegativeButton(R.string.menu_continue, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (appMenuDialog == d) {
+                appMenuDialog = null;
+            }
+        });
+        appMenuDialog = dialog;
+        dialog.show();
+    }
+
+    private void showUpdateSourceDialog() {
+        if (updateManager == null) {
+            return;
+        }
+        final UpdateSource[] options = {
+                UpdateSource.AUTO, UpdateSource.GITHUB, UpdateSource.MIRROR
+        };
+        String[] labels = new String[options.length];
+        int checked = 0;
+        UpdateSource preferred = updateManager.getPreferredSource();
+        for (int i = 0; i < options.length; i++) {
+            labels[i] = getString(options[i].labelResId);
+            if (options[i] == preferred) {
+                checked = i;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.update_source_title)
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    UpdateSource selected = options[which];
+                    updateManager.setPreferredSource(selected);
+                    dialog.dismiss();
+                    Toast.makeText(MainActivity.this,
+                            getString(R.string.update_source_saved,
+                                    getString(selected.labelResId)),
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private void reloadGame() {
+        if (webView == null) {
+            return;
+        }
+        if (retryNeedsRecreate) {
+            retryNeedsRecreate = false;
+            recreate();
+            return;
+        }
+        pageFailed = false;
+        errorOverlay.setVisibility(View.GONE);
+        showLoading();
+        String currentUrl = webView.getUrl();
+        if (currentUrl != null
+                && (currentUrl.startsWith("http://") || currentUrl.startsWith("https://"))) {
+            webView.reload();
+        } else {
+            webView.loadUrl(START_URL);
+        }
+    }
+
+    private void dismissUpdateDialogs() {
+        AlertDialog menu = appMenuDialog;
+        appMenuDialog = null;
+        if (menu != null) {
+            menu.dismiss();
+        }
+        closeUpdateAvailableDialog();
+        closeUpdateDownloadDialog();
     }
 
     private boolean handleUrl(WebView source, Uri uri) {
@@ -604,6 +1007,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_INSTALL_PERMISSION) {
+            handleInstallPermissionResult();
+            return;
+        }
         if (requestCode != FILE_CHOOSER_REQUEST) {
             return;
         }
@@ -718,26 +1125,23 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (popupLayer != null) {
-            lastBackPressedAt = 0L;
             closePopup();
             return;
         }
         if (webView != null && webView.canGoBack()) {
-            lastBackPressedAt = 0L;
             webView.goBack();
             return;
         }
-        long now = SystemClock.elapsedRealtime();
-        if (now - lastBackPressedAt <= EXIT_CONFIRM_WINDOW_MS) {
-            super.onBackPressed();
-        } else {
-            lastBackPressedAt = now;
-            Toast.makeText(this, R.string.exit_hint, Toast.LENGTH_SHORT).show();
-        }
+        showAppMenu();
     }
 
     @Override
     protected void onDestroy() {
+        dismissUpdateDialogs();
+        if (updateManager != null) {
+            updateManager.shutdown();
+            updateManager = null;
+        }
         if (filePathCallback != null) {
             filePathCallback.onReceiveValue(null);
             filePathCallback = null;

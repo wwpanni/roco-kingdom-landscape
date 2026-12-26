@@ -35,11 +35,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # 每次构建生成单调递增的 versionCode，App 内更新靠它判断新旧。
+      - name: Resolve version
+        run: |
+          set -euo pipefail
+          VERSION_NAME="1.1.${{ github.run_number }}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          fi
+          VERSION_CODE=$((100000 + ${{ github.run_number }}))
+          echo "APP_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Version: v${VERSION_NAME} (versionCode ${VERSION_CODE})"
+
       - name: Build release APK
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon assembleRelease
+          ./gradlew --no-daemon assembleRelease \
+            -PversionCodeOverride="$APP_VERSION_CODE" \
+            -PversionNameOverride="$APP_VERSION_NAME"
 
       - name: Prepare downloadable files
         run: |
@@ -47,6 +62,12 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/RocoKingdom-Landscape.apk
           (cd dist && sha256sum RocoKingdom-Landscape.apk > RocoKingdom-Landscape.apk.sha256)
+          python3 scripts/update_manifest.py \
+            --apk dist/RocoKingdom-Landscape.apk \
+            --version-code "$APP_VERSION_CODE" \
+            --version-name "$APP_VERSION_NAME" \
+            --output dist/update.json \
+            --notes "自动构建更新（构建 #${{ github.run_number }}，提交 ${GITHUB_SHA:0:7}）。包含最新提交的改进与修复。"
           ls -lh dist
 
       - name: Upload APK artifact
@@ -56,11 +77,12 @@ jobs:
           path: |
             dist/RocoKingdom-Landscape.apk
             dist/RocoKingdom-Landscape.apk.sha256
+            dist/update.json
           if-no-files-found: error
           retention-days: 30
 
-      # 推送到默认分支或手动运行时，更新一个固定的 “latest” Release，
-      # 这样 APK 永远可以通过 /releases/latest/download/ 直接下载。
+      # 推送到默认分支或手动运行时，更新固定的 “latest” Release。
+      # App 内更新固定读取 latest 标签下的 update.json 和 APK。
       - name: Publish rolling latest release
         if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         env:
@@ -68,18 +90,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          VERSION_NAME=$(awk -F"'" '/^[[:space:]]*versionName[[:space:]]/ {print $2; exit}' app/build.gradle)
-          VERSION_NAME=${VERSION_NAME:-1.0.0}
+          VERSION_NAME="${APP_VERSION_NAME:-1.1.0}"
           NOTES=$(cat <<EOF
           ## 洛克王国横屏版 · 最新自动构建
 
-          - 应用版本：v${VERSION_NAME}
+          - 应用版本：v${VERSION_NAME}（versionCode ${APP_VERSION_CODE}）
           - 构建编号：${{ github.run_number }}
           - 提交：${GITHUB_SHA:0:7}
           - 构建时间（UTC）：$(date -u '+%Y-%m-%d %H:%M')
 
           这是基于官方 H5 Lite 页面（https://17roco.qq.com/h5/）的非官方 Android 横屏套壳。
           完整经典 Flash 版无法在手机 WebView 中运行。
+
+          应用内更新：打开 App 会自动检查；也可在游戏首页按返回键 → “检查更新”。
+          更新源可在 “更新源” 中切换为自动 / GitHub 直连 / 国内加速（https://git.6666519.xyz/）。
 
           下载后直接安装即可；每次构建使用同一签名密钥，后续新构建可以直接覆盖安装。
           EOF
@@ -88,14 +112,16 @@ jobs:
           if gh release view latest --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit latest --repo "$GH_REPO" --title "$TITLE" --notes "$NOTES" --latest
             gh release upload latest --repo "$GH_REPO" \
-              dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 --clobber
+              dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 \
+              dist/update.json --clobber
           else
             gh release create latest --repo "$GH_REPO" \
               dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 \
+              dist/update.json \
               --title "$TITLE" --notes "$NOTES" --latest
           fi
 
-      # 推送形如 v1.0.0 的标签时，额外发布一个带版本号的 Release。
+      # 推送形如 v1.1.0 的标签时，额外发布一个带版本号的 Release。
       - name: Publish versioned release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -107,6 +133,7 @@ jobs:
           NOTES=$(cat <<EOF
           ## 洛克王国横屏版 ${TAG}
 
+          - 应用版本：v${APP_VERSION_NAME}（versionCode ${APP_VERSION_CODE}）
           - 构建编号：${{ github.run_number }}
           - 提交：${GITHUB_SHA:0:7}
           - 构建时间（UTC）：$(date -u '+%Y-%m-%d %H:%M')
@@ -114,6 +141,7 @@ jobs:
           这是基于官方 H5 Lite 页面（https://17roco.qq.com/h5/）的非官方 Android 横屏套壳。
           完整经典 Flash 版无法在手机 WebView 中运行。
 
+          应用内更新：打开 App 会自动检查；也可在游戏首页按返回键 → “检查更新”。
           下载后直接安装即可；每次构建使用同一签名密钥，后续新构建可以直接覆盖安装。
           EOF
           )
@@ -121,10 +149,12 @@ jobs:
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GH_REPO" --title "$TITLE" --notes "$NOTES" --latest
             gh release upload "$TAG" --repo "$GH_REPO" \
-              dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 --clobber
+              dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 \
+              dist/update.json --clobber
           else
             gh release create "$TAG" --repo "$GH_REPO" \
               dist/RocoKingdom-Landscape.apk dist/RocoKingdom-Landscape.apk.sha256 \
+              dist/update.json \
               --verify-tag --title "$TITLE" --notes "$NOTES" --latest
           fi
 
@@ -133,7 +163,10 @@ jobs:
           {
             echo "## APK 构建完成"
             echo ""
+            echo "- 应用版本：v${APP_VERSION_NAME}（versionCode ${APP_VERSION_CODE}）"
             echo "- Release 下载页：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest"
             echo "- 固定直链（默认分支/标签发布后可用）：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/RocoKingdom-Landscape.apk"
+            echo "- 自动更新清单（latest 标签）：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/update.json"
+            echo "- 国内加速更新清单：https://git.6666519.xyz/$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/update.json"
             echo "- Actions 构建产物：本次运行页面底部的 Artifacts → RocoKingdom-Landscape-APK"
           } >> "$GITHUB_STEP_SUMMARY"
