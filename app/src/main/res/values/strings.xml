@@ -58,4 +58,10 @@
     <string name="update_install_permission_denied">未获得安装权限，无法完成更新</string>
     <string name="update_install_unavailable">无法调起系统安装程序，请检查系统设置</string>
     <string name="update_file_missing">安装包不存在，请重新下载更新</string>
+
+    <!-- QQ 一键登录桥接 -->
+    <string name="qq_opening">正在打开手机 QQ…</string>
+    <string name="qq_not_installed_title">未检测到手机 QQ</string>
+    <string name="qq_not_installed_message">一键登录需要安装并登录手机 QQ。\n\n请先安装最新版手机 QQ，再返回本应用点击“一键登录”。</string>
+    <string name="qq_not_installed_ok">知道了</string>
 </resources>

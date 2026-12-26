@@ -8,6 +8,7 @@ import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -64,6 +65,22 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int REQUEST_INSTALL_PERMISSION = 1002;
     private static final String DEFAULT_VERSION_NAME = "1.1.0";
+    private static final String[] QQ_APP_PACKAGES = {
+            "com.tencent.mobileqq",
+            "com.tencent.mobileqqi",
+            "com.tencent.qqlite",
+            "com.tencent.minihd.qq",
+            "com.tencent.tim"
+    };
+    private static final String[] WECHAT_APP_PACKAGES = {"com.tencent.mm"};
+    private static final String[] QQ_SCHEMES = {
+            "wtloginmqq", "wtloginmqq3", "wtlogin", "mqq", "mqqapi",
+            "mqqopensdkapi", "mqqopensdk", "mqqwpa"
+    };
+    private static final String QQ_LOGIN_PREFS = "qq_login_prefs";
+    private static final String QQ_PENDING_URL = "pending_inner_url";
+    private static final String QQ_PENDING_AT = "pending_saved_at";
+    private static final long QQ_PENDING_TTL_MS = 10 * 60 * 1000L;
 
     private FrameLayout root;
     private WebView webView;
@@ -107,7 +124,8 @@ public class MainActivity extends Activity {
         setupWebView();
         setupOverlays();
 
-        webView.loadUrl(START_URL);
+        String qqCompletionUrl = consumeQqCallbackUrl(getIntent());
+        webView.loadUrl(qqCompletionUrl != null ? qqCompletionUrl : START_URL);
         applyImmersiveMode();
         checkForUpdates(false);
     }
@@ -671,40 +689,237 @@ public class MainActivity extends Activity {
         if ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme)) {
             return true;
         }
-        launchExternal(source, uri);
+        if ("intent".equalsIgnoreCase(scheme)) {
+            return handleIntentUrl(source, uri);
+        }
+        if (handleKnownAppScheme(source, uri, scheme, null)) {
+            return true;
+        }
+        launchExternal(source, uri, null);
         return true;
     }
 
     /**
-     * 拉起 QQ、微信等外部 App（例如 QQ 一键登录），找不到时回退到网页给的 browser_fallback_url。
+     * 处理 intent:// 链接。网页链接一律留在 WebView 内，避免被外部浏览器接管；
+     * QQ / 微信 scheme 只显式拉起对应 App。
      */
-    private void launchExternal(WebView source, Uri uri) {
-        Intent intent = null;
+    private boolean handleIntentUrl(WebView source, Uri uri) {
+        Intent intent;
         try {
-            if ("intent".equalsIgnoreCase(uri.getScheme())) {
-                intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
-                if (intent == null) {
-                    Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                intent.addCategory(Intent.CATEGORY_BROWSABLE);
-                intent.setComponent(null);
-                intent.setSelector(null);
-            } else {
-                intent = new Intent(Intent.ACTION_VIEW, uri);
-                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+        } catch (Exception exception) {
+            Log.w(TAG, "Unable to parse intent uri: " + uri, exception);
+            return true;
+        }
+        if (intent == null) {
+            return true;
+        }
+        Uri data = intent.getData();
+        String fallback = intent.getStringExtra("browser_fallback_url");
+        if (data != null && QqLoginUrl.isQqLoginUrl(data.toString())) {
+            launchQqOneKeyLogin(data.toString());
+            return true;
+        }
+        if (data != null && QqLoginUrl.isWebUrl(data.toString())) {
+            if (source != null) {
+                source.loadUrl(data.toString());
             }
+            return true;
+        }
+        String dataScheme = data != null ? data.getScheme() : null;
+        if (dataScheme != null && handleKnownAppScheme(source, data, dataScheme, fallback)) {
+            return true;
+        }
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        intent.setComponent(null);
+        intent.setSelector(null);
+        try {
+            startActivity(intent);
+        } catch (Exception exception) {
+            Log.w(TAG, "Unable to launch intent uri: " + uri, exception);
+            loadFallbackOrToast(source, fallback);
+        }
+        return true;
+    }
+
+    /**
+     * 已知 App scheme 的显式分发。返回 false 表示不是这里负责的 scheme。
+     */
+    private boolean handleKnownAppScheme(WebView source, Uri uri, String scheme,
+                                         String fallbackUrl) {
+        if (uri == null) {
+            return false;
+        }
+        if (QqLoginUrl.isQqLoginUrl(uri.toString())) {
+            launchQqOneKeyLogin(uri.toString());
+            return true;
+        }
+        if (isQqScheme(scheme)) {
+            if (!launchAppWithPackages(uri, QQ_APP_PACKAGES)) {
+                loadFallbackOrToast(source, fallbackUrl);
+            }
+            return true;
+        }
+        if ("weixin".equalsIgnoreCase(scheme)) {
+            if (!launchAppWithPackages(uri, WECHAT_APP_PACKAGES)) {
+                loadFallbackOrToast(source, fallbackUrl);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isQqScheme(String scheme) {
+        if (scheme == null) {
+            return false;
+        }
+        for (String candidate : QQ_SCHEMES) {
+            if (candidate.equalsIgnoreCase(scheme)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 只用于 tel:、mailto:、market: 等非登录类外部链接。
+     */
+    private void launchExternal(WebView source, Uri uri, String fallbackUrl) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
             startActivity(intent);
         } catch (Exception exception) {
             Log.w(TAG, "Unable to launch external uri: " + uri, exception);
-            String fallback = intent != null ? intent.getStringExtra("browser_fallback_url") : null;
-            if (fallback != null
-                    && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
-                source.loadUrl(fallback);
-            } else {
-                Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
+            loadFallbackOrToast(source, fallbackUrl);
+        }
+    }
+
+    private void loadFallbackOrToast(WebView source, String fallbackUrl) {
+        if (source != null && QqLoginUrl.isWebUrl(fallbackUrl)) {
+            source.loadUrl(fallbackUrl);
+        } else {
+            Toast.makeText(this, R.string.external_app_not_found, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /**
+     * 显式指定包名拉起外部 App，绝不交给系统隐式选择浏览器。按优先级尝试 QQ 系列包名。
+     */
+    private boolean launchAppWithPackages(Uri data, String[] packages) {
+        if (data == null) {
+            return false;
+        }
+        for (String packageName : packages) {
+            Intent intent = new Intent(Intent.ACTION_VIEW, data);
+            intent.setPackage(packageName);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            try {
+                startActivity(intent);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // 再试一次不带 BROWSABLE 的写法，兼容部分 QQ/TIM 版本。
+            }
+            Intent plainIntent = new Intent(Intent.ACTION_VIEW, data);
+            plainIntent.setPackage(packageName);
+            try {
+                startActivity(plainIntent);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // 继续尝试下一个包名。
             }
         }
+        return false;
+    }
+
+    /**
+     * 拦截 wtloginmqq:// 一键登录：保存 jump URL，把 schemacallback 换成 rocoqq:// 后只拉起手机 QQ。
+     */
+    private void launchQqOneKeyLogin(String url) {
+        QqLoginUrl.Request request = QqLoginUrl.parse(url);
+        if (request == null) {
+            if (!launchAppWithPackages(Uri.parse(url), QQ_APP_PACKAGES)) {
+                showQqNotInstalledDialog();
+            }
+            return;
+        }
+        savePendingQqLogin(request.innerLoginUrl);
+        if (launchAppWithPackages(Uri.parse(request.qqLaunchUrl), QQ_APP_PACKAGES)) {
+            Toast.makeText(this, R.string.qq_opening, Toast.LENGTH_SHORT).show();
+        } else {
+            clearPendingQqLogin();
+            showQqNotInstalledDialog();
+        }
+    }
+
+    private void savePendingQqLogin(String innerLoginUrl) {
+        getSharedPreferences(QQ_LOGIN_PREFS, MODE_PRIVATE).edit()
+                .putString(QQ_PENDING_URL, innerLoginUrl)
+                .putLong(QQ_PENDING_AT, System.currentTimeMillis())
+                .apply();
+    }
+
+    private String takePendingQqLogin() {
+        SharedPreferences preferences = getSharedPreferences(QQ_LOGIN_PREFS, MODE_PRIVATE);
+        String url = preferences.getString(QQ_PENDING_URL, null);
+        long savedAt = preferences.getLong(QQ_PENDING_AT, 0L);
+        preferences.edit().remove(QQ_PENDING_URL).remove(QQ_PENDING_AT).apply();
+        if (url == null || url.isEmpty() || savedAt <= 0L
+                || System.currentTimeMillis() - savedAt > QQ_PENDING_TTL_MS) {
+            return null;
+        }
+        return url;
+    }
+
+    private void clearPendingQqLogin() {
+        getSharedPreferences(QQ_LOGIN_PREFS, MODE_PRIVATE).edit()
+                .remove(QQ_PENDING_URL).remove(QQ_PENDING_AT).apply();
+    }
+
+    /**
+     * QQ 通过 rocoqq:// 回调时，还原出应在 WebView 中加载的登录完成 URL。
+     */
+    private String consumeQqCallbackUrl(Intent intent) {
+        if (intent == null || intent.getData() == null) {
+            return null;
+        }
+        Uri data = intent.getData();
+        if (data.getScheme() == null
+                || !QqLoginUrl.CALLBACK_SCHEME.equalsIgnoreCase(data.getScheme())) {
+            return null;
+        }
+        String innerLoginUrl = takePendingQqLogin();
+        return QqLoginUrl.buildCompletionUrl(innerLoginUrl, data.toString());
+    }
+
+    private void handleQqCallbackIntent(Intent intent) {
+        String completionUrl = consumeQqCallbackUrl(intent);
+        if (completionUrl == null || webView == null) {
+            return;
+        }
+        if (popupLayer != null) {
+            closePopup();
+        }
+        pageFailed = false;
+        errorOverlay.setVisibility(View.GONE);
+        showLoading();
+        webView.clearHistory();
+        webView.loadUrl(completionUrl);
+    }
+
+    private void showQqNotInstalledDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.qq_not_installed_title)
+                .setMessage(R.string.qq_not_installed_message)
+                .setPositiveButton(R.string.qq_not_installed_ok, null)
+                .show();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleQqCallbackIntent(intent);
     }
 
     private final class GameWebViewClient extends WebViewClient {
