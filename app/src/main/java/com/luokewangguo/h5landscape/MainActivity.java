@@ -19,6 +19,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.provider.Settings;
 import android.util.Log;
@@ -65,6 +67,8 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int REQUEST_INSTALL_PERMISSION = 1002;
     private static final String DEFAULT_VERSION_NAME = "1.1.0";
+    private static final long LOADING_TIMEOUT_MS = 12000L;
+    private static final long WEB_LOGIN_LOADING_TIMEOUT_MS = 5000L;
     private static final String WEB_LOGIN_URL = "https://17roco.qq.com/h5/login.html?fromH5=1";
     private static final String DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -110,6 +114,16 @@ public class MainActivity extends Activity {
     private TextView updateProgressText;
     private String mobileUserAgent;
     private boolean webLoginInProgress;
+    private final Handler loadingHandler = new Handler(Looper.getMainLooper());
+    private final Runnable loadingTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!pageFailed && loadingOverlay != null
+                    && loadingOverlay.getVisibility() == View.VISIBLE) {
+                hideLoading();
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -256,12 +270,23 @@ public class MainActivity extends Activity {
     }
 
     private void showLoading() {
+        showLoading(LOADING_TIMEOUT_MS);
+    }
+
+    /**
+     * 显示加载遮罩；即使页面因慢资源一直不触发 onPageFinished，也会在超时后自动露出页面，
+     * 避免原生遮罩把已经渲染好的登录页/游戏页一直挡住。
+     */
+    private void showLoading(long timeoutMs) {
+        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
+        loadingHandler.postDelayed(loadingTimeoutRunnable, timeoutMs);
         loadingOverlay.animate().cancel();
         loadingOverlay.setAlpha(1f);
         loadingOverlay.setVisibility(View.VISIBLE);
     }
 
     private void hideLoading() {
+        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
         if (loadingOverlay.getVisibility() != View.VISIBLE) {
             return;
         }
@@ -276,6 +301,7 @@ public class MainActivity extends Activity {
     }
 
     private void showError(String title, String message, boolean recreateOnRetry) {
+        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
         loadingOverlay.animate().cancel();
         loadingOverlay.setVisibility(View.GONE);
         loadingOverlay.setAlpha(1f);
@@ -947,7 +973,7 @@ public class MainActivity extends Activity {
         webView.getSettings().setUserAgentString(DESKTOP_USER_AGENT);
         pageFailed = false;
         errorOverlay.setVisibility(View.GONE);
-        showLoading();
+        showLoading(WEB_LOGIN_LOADING_TIMEOUT_MS);
         webView.clearHistory();
         webView.loadUrl(WEB_LOGIN_URL);
         Toast.makeText(this, R.string.web_login_hint, Toast.LENGTH_LONG).show();
@@ -1019,7 +1045,16 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (view == webView && !pageFailed) {
-                showLoading();
+                showLoading(webLoginInProgress
+                        ? WEB_LOGIN_LOADING_TIMEOUT_MS : LOADING_TIMEOUT_MS);
+            }
+        }
+
+        @Override
+        public void onPageCommitVisible(WebView view, String url) {
+            // 网页登录页有较慢的子资源，主文档一旦可见就先撤掉原生遮罩，让二维码/密码登录框露出来。
+            if (view == webView && webLoginInProgress && !pageFailed) {
+                hideLoading();
             }
         }
 
@@ -1437,6 +1472,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        loadingHandler.removeCallbacks(loadingTimeoutRunnable);
         dismissUpdateDialogs();
         if (updateManager != null) {
             updateManager.shutdown();
