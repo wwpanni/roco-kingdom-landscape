@@ -1,9 +1,13 @@
 package rs.ruffle;
 
 import android.content.Intent;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.SurfaceView;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import com.google.androidgamesdk.GameActivity;
 
@@ -34,6 +38,8 @@ public class PlayerActivity extends GameActivity {
     private int[] loc = new int[2];
 
     private String flashVars = "";
+    private TextView statusView;
+    private final StringBuilder statusLines = new StringBuilder();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,6 +52,30 @@ public class PlayerActivity extends GameActivity {
         }
         nativeInit(message -> Log.e("RocoRuffle", "Ruffle panic: " + message));
         super.onCreate(savedInstanceState);
+        statusView = new TextView(this);
+        statusView.setTextColor(Color.WHITE);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statusView.setBackgroundColor(Color.parseColor("#AA000000"));
+        statusView.setPadding(8, 8, 8, 8);
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.addView(statusView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        addContentView(overlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    @SuppressWarnings("unused")
+    private void onNativeStatus(String status) {
+        Log.i("RocoRuffle", "status: " + status);
+        runOnUiThread(() -> {
+            if (statusLines.length() > 0) {
+                statusLines.append('\n');
+            }
+            statusLines.append(status);
+            if (statusView != null) {
+                statusView.setText(statusLines.toString());
+            }
+        });
     }
 
     @SuppressWarnings("unused")
