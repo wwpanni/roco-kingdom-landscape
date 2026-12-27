@@ -5,11 +5,15 @@ ENV DISPLAY=:99
 ENV PALE_MOON_VERSION=35.1.1
 ENV FLASH_VERSION=32.0.0.465
 
-# 使用国内清华源，避免飞牛 NAS 访问 archive.ubuntu.com 超时
-RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; \
-            s|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
-        /etc/apt/sources.list \
-    && apt-get update -o Acquire::Retries=3 && apt-get install -y --no-install-recommends \
+# 用 HTTP 国内源（基础镜像尚无 ca-certificates，不能用 https 源），更新失败自动切阿里云
+RUN cp /etc/apt/sources.list /etc/apt/sources.list.bak; \
+    sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; \
+            s|http://security.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        /etc/apt/sources.list; \
+    (apt-get update -o Acquire::Retries=3 \
+      || (sed -i 's|mirrors.tuna.tsinghua.edu.cn|mirrors.aliyun.com|g' /etc/apt/sources.list \
+          && apt-get update -o Acquire::Retries=3)) \
+    && apt-get install -y --no-install-recommends \
         xvfb xdotool ffmpeg python3 python3-pip python3-websockets \
         curl ca-certificates xz-utils tar gzip \
         libgtk-3-0 libdbus-glib-1-2 libasound2 libxt6 libx11-6 \
