@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Roco Cloud: 纯标准库 WebSocket 画面流 + 触摸回传 -> xdotool（无需第三方 Python 包）。"""
+"""Roco Cloud: 纯标准库 WebSocket 画面流 + 触摸回传 -> xdotool。"""
 import argparse
 import base64
 import hashlib
@@ -8,11 +8,13 @@ import socket
 import struct
 import subprocess
 import threading
+import time
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def read_jpeg_frame(stream):
+    """从 MJPEG image2pipe 读取一帧 JPEG（SOI..EOI）。"""
     data = bytearray()
     while True:
         byte = stream.read(1)
@@ -39,20 +41,18 @@ def read_jpeg_frame(stream):
 
 
 def ws_send(conn, payload, opcode=2):
+    """服务端发送帧：按 RFC 6455 服务端帧不掩码。"""
     header = bytearray([0x80 | opcode])
     n = len(payload)
     if n < 126:
-        header.append(0x80 | n)
+        header.append(n)
     elif n < 65536:
-        header.append(0x80 | 126)
+        header.append(126)
         header += struct.pack("!H", n)
     else:
-        header.append(0x80 | 127)
+        header.append(127)
         header += struct.pack("!Q", n)
-    mask = os.urandom(4)
-    header += mask
-    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-    conn.sendall(bytes(header) + masked)
+    conn.sendall(bytes(header) + payload)
 
 
 def ws_recv(conn):
@@ -71,9 +71,15 @@ def ws_recv(conn):
     opcode = head[0] & 0x0F
     length = head[1] & 0x7F
     if length == 126:
-        length = struct.unpack("!H", exact(2))[0]
+        ext = exact(2)
+        if not ext:
+            return None
+        length = struct.unpack("!H", ext)[0]
     elif length == 127:
-        length = struct.unpack("!Q", exact(8))[0]
+        ext = exact(8)
+        if not ext:
+            return None
+        length = struct.unpack("!Q", ext)[0]
     mask = exact(4) if (head[1] & 0x80) else None
     payload = exact(length)
     if payload is None:
@@ -83,7 +89,20 @@ def ws_recv(conn):
     return opcode, payload
 
 
-def handle_client(conn, token, ffmpeg_proc, fps, width, height):
+def start_ffmpeg(fps, quality, width, height):
+    return subprocess.Popen(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error",
+         "-f", "x11grab", "-framerate", str(fps),
+         "-video_size", f"{width}x{height}", "-i", ":99",
+         "-c:v", "mjpeg", "-q:v", str(quality),
+         "-f", "image2pipe", "pipe:1"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def handle_client(conn, token, fps, quality, width, height):
+    ffmpeg_proc = None
     try:
         request = b""
         while b"\r\n\r\n" not in request:
@@ -102,18 +121,23 @@ def handle_client(conn, token, ffmpeg_proc, fps, width, height):
              f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode()
         )
 
-        opcode, data = ws_recv(conn)
+        first = ws_recv(conn)
+        if not first:
+            return
+        opcode, data = first
         if opcode != 1 or data.decode("utf-8", "ignore") != f"AUTH {token}":
             ws_send(conn, b"BAD_TOKEN", 1)
             return
+        send_lock = threading.Lock()
         ws_send(conn, f"READY {width} {height} {fps}".encode(), 1)
 
+        # 每个连接独立抓屏，避免多个客户端同时读同一条 MJPEG 管道造成花屏。
+        ffmpeg_proc = start_ffmpeg(fps, quality, width, height)
         stop = threading.Event()
         stream = ffmpeg_proc.stdout
 
         def frame_sender():
             last = 0.0
-            import time
             while not stop.is_set():
                 frame = read_jpeg_frame(stream)
                 if not frame:
@@ -125,7 +149,8 @@ def handle_client(conn, token, ffmpeg_proc, fps, width, height):
                     time.sleep(interval - (now - last))
                 last = time.monotonic()
                 try:
-                    ws_send(conn, frame, 2)
+                    with send_lock:
+                        ws_send(conn, frame, 2)
                 except Exception:
                     stop.set()
                     break
@@ -141,7 +166,8 @@ def handle_client(conn, token, ffmpeg_proc, fps, width, height):
             if opcode == 8:
                 break
             if opcode == 9:
-                ws_send(conn, data, 10)
+                with send_lock:
+                    ws_send(conn, data, 10)
                 continue
             if opcode != 1:
                 continue
@@ -149,13 +175,14 @@ def handle_client(conn, token, ffmpeg_proc, fps, width, height):
             if text.startswith("LOGIN "):
                 subprocess.Popen(["/opt/roco/start_browser.sh", text[6:]],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                ws_send(conn, b"LOGIN_OK", 1)
+                with send_lock:
+                    ws_send(conn, b"LOGIN_OK", 1)
             elif text.startswith("TOUCH "):
                 parts = text.split()
                 if len(parts) == 4:
-                    action, x, y = parts[1], int(float(parts[2])), int(float(parts[3]))
-                    x = max(0, min(width - 1, x))
-                    y = max(0, min(height - 1, y))
+                    action = parts[1]
+                    x = max(0, min(width - 1, int(float(parts[2]))))
+                    y = max(0, min(height - 1, int(float(parts[3]))))
                     cmd = ["xdotool", "mousemove", str(x), str(y)]
                     if action == "down":
                         cmd += ["mousedown", "1"]
@@ -172,6 +199,12 @@ def handle_client(conn, token, ffmpeg_proc, fps, width, height):
             conn.close()
         except Exception:
             pass
+        if ffmpeg_proc is not None:
+            ffmpeg_proc.terminate()
+            try:
+                ffmpeg_proc.wait(timeout=2)
+            except Exception:
+                ffmpeg_proc.kill()
 
 
 def main():
@@ -184,14 +217,6 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
 
-    ffmpeg_proc = subprocess.Popen(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error",
-         "-f", "x11grab", "-framerate", str(args.fps),
-         "-video_size", f"{args.width}x{args.height}", "-i", ":99",
-         "-c:v", "mjpeg", "-q:v", str(args.quality), "-f", "image2pipe", "pipe:1"],
-        stdout=subprocess.PIPE,
-    )
-
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind(("0.0.0.0", args.port))
@@ -202,11 +227,11 @@ def main():
             conn, _ = server.accept()
             threading.Thread(
                 target=handle_client,
-                args=(conn, args.token, ffmpeg_proc, args.fps, args.width, args.height),
+                args=(conn, args.token, args.fps, args.quality, args.width, args.height),
                 daemon=True,
             ).start()
     finally:
-        ffmpeg_proc.terminate()
+        server.close()
 
 
 if __name__ == "__main__":

@@ -3,6 +3,13 @@
 set -euo pipefail
 TOKENS_JSON="${1:-{}}"
 
+export DISPLAY=:99
+export HOME=/root
+export LD_LIBRARY_PATH="/opt/palemoon:${LD_LIBRARY_PATH:-}"
+export MOZ_DISABLE_CONTENT_SANDBOX=1
+export MOZ_DISABLE_GMP_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+
 python3 - "$TOKENS_JSON" <<'PY'
 import html, json, sys, time, urllib.parse
 tokens = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
@@ -18,7 +25,8 @@ with open("/opt/roco/web/index.html", "w", encoding="utf-8") as f:
     f.write(page)
 PY
 
+mkdir -p /opt/palemoon/browser/plugins /root/.mozilla/plugins /usr/lib/mozilla/plugins
 pkill -f '/opt/palemoon/palemoon' 2>/dev/null || true
 sleep 0.5
 /opt/palemoon/palemoon -no-remote -profile /opt/palemoon-profile -kiosk \
-    "http://127.0.0.1:18080/index.html" >/tmp/palemoon.log 2>&1 &
+    "http://127.0.0.1:18080/index.html" >/proc/1/fd/2 2>&1 &
