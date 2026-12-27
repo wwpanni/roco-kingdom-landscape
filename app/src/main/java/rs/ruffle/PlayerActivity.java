@@ -2,12 +2,16 @@ package rs.ruffle;
 
 import android.content.Intent;
 import android.graphics.Color;
+import android.content.res.AssetManager;
 import android.os.Bundle;
+import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.SurfaceView;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.app.AlertDialog;
 
 import com.google.androidgamesdk.GameActivity;
 
@@ -40,6 +44,26 @@ public class PlayerActivity extends GameActivity {
     private String flashVars = "";
     private TextView statusView;
     private final StringBuilder statusLines = new StringBuilder();
+
+    @Override
+    protected void onCreateSurfaceView() {
+        super.onCreateSurfaceView();
+        // 固定渲染分辨率为 960x560（与官方舞台一致），由系统缩放到全屏。
+        // 避免按手机 3x 像素密度渲染 2600x1200 导致帧率暴跌。
+        if (mSurfaceView != null) {
+            mSurfaceView.getHolder().setFixedSize(960, 560);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        new AlertDialog.Builder(this)
+                .setTitle("退出游戏")
+                .setMessage("返回主界面？游戏进度可能不会保存。")
+                .setPositiveButton("退出游戏", (dialog, which) -> finishAffinity())
+                .setNegativeButton("继续游戏", null)
+                .show();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -109,6 +133,22 @@ public class PlayerActivity extends GameActivity {
     @SuppressWarnings("unused")
     private byte[] getSwfBytes() {
         return null;
+    }
+
+    @SuppressWarnings("unused")
+    private byte[] getStoragePatch() {
+        try (InputStream in = getAssets().open("roco/SpiritStorageApp.swf")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            Log.w("RocoRuffle", "read storage patch failed: " + e);
+            return null;
+        }
     }
 
     @SuppressWarnings("unused")
