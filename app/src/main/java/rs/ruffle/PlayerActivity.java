@@ -11,6 +11,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -48,6 +49,9 @@ public class PlayerActivity extends GameActivity {
     private native void requestContextMenu();
     private native void runContextMenuCallback(int index);
     private native void clearContextMenu();
+    private native void nativeTouchDown(float x, float y);
+    private native void nativeTouchMove(float x, float y);
+    private native void nativeTouchUp(float x, float y);
 
     @SuppressWarnings("unused")
     private long eventLoopHandle;
@@ -94,6 +98,40 @@ public class PlayerActivity extends GameActivity {
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    /** 直接接管 Surface 触摸，避免 GameActivity 的输入队列在 60FPS 循环下丢失事件。 */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (mSurfaceView == null || menuDialog != null && menuDialog.isShowing()) {
+            return super.dispatchTouchEvent(event);
+        }
+        mSurfaceView.getLocationInWindow(loc);
+        int viewW = mSurfaceView.getWidth();
+        int viewH = mSurfaceView.getHeight();
+        if (viewW <= 0 || viewH <= 0) {
+            return super.dispatchTouchEvent(event);
+        }
+        android.graphics.Rect frame = mSurfaceView.getHolder().getSurfaceFrame();
+        int stageW = frame.width() > 0 ? frame.width() : viewW;
+        int stageH = frame.height() > 0 ? frame.height() : viewH;
+        float x = (event.getX() - loc[0]) * stageW / (float) viewW;
+        float y = (event.getY() - loc[1]) * stageH / (float) viewH;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                nativeTouchDown(x, y);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                nativeTouchMove(x, y);
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                nativeTouchUp(x, y);
+                break;
+            default:
+                break;
+        }
+        return true;
     }
 
     @Override
