@@ -32,8 +32,9 @@ RUN set -eux; \
 WORKDIR /opt/roco
 COPY server.py /opt/roco/server.py
 COPY entrypoint.sh /opt/roco/entrypoint.sh
+COPY start_browser.sh /opt/roco/start_browser.sh
 COPY web/roco.html /opt/roco/web/roco.html
-RUN chmod +x /opt/roco/entrypoint.sh
+RUN chmod +x /opt/roco/entrypoint.sh /opt/roco/start_browser.sh
 
 EXPOSE 8765
 ENTRYPOINT ["/opt/roco/entrypoint.sh"]

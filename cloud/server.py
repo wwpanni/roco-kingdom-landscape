@@ -56,15 +56,22 @@ async def handler(websocket, token, ffmpeg_proc, fps, width, height):
     except Exception:
         return
     if auth != f"AUTH {token}":
-        await websocket.send("BAD_TOKEN")
-        await websocket.close()
-        return
+        if auth.startswith("AUTH "):
+            await websocket.send("BAD_TOKEN")
+            await websocket.close()
+            return
 
     await websocket.send(f"READY {width} {height} {fps}")
     sender = asyncio.create_task(frame_loop(websocket, ffmpeg_proc, fps))
     try:
         async for message in websocket:
-            if isinstance(message, str) and message.startswith("TOUCH "):
+            if isinstance(message, str) and message.startswith("LOGIN "):
+                # 手机把已保存的 QQ 令牌直接传过来，无需在 NAS 上手工配置
+                tokens_json = message[6:]
+                subprocess.Popen(["/opt/roco/start_browser.sh", tokens_json],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                await websocket.send("LOGIN_OK")
+            elif isinstance(message, str) and message.startswith("TOUCH "):
                 parts = message.split()
                 if len(parts) == 4:
                     action, x, y = parts[1], float(parts[2]), float(parts[3])

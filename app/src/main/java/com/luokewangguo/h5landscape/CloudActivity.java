@@ -21,6 +21,7 @@ import android.widget.Toast;
 
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
+import org.json.JSONObject;
 
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -34,6 +35,7 @@ public class CloudActivity extends Activity {
     private static final String PREFS = "roco_cloud";
     private static final String KEY_URL = "server_url";
     private static final String KEY_TOKEN = "server_token";
+    private static final String DEFAULT_TOKEN = "roco";
 
     private SharedPreferences prefs;
     private ImageView screen;
@@ -80,18 +82,26 @@ public class CloudActivity extends Activity {
 
     private void connect() {
         String url = prefs.getString(KEY_URL, "").trim();
-        String token = prefs.getString(KEY_TOKEN, "roco").trim();
+        String token = prefs.getString(KEY_TOKEN, DEFAULT_TOKEN).trim();
+        if (token.isEmpty()) {
+            token = DEFAULT_TOKEN;
+        }
+        final String authToken = token;
         if (url.isEmpty()) {
             showSettings(true);
             return;
         }
         disconnect();
+        String savedTokens = readSavedTokens();
         status("连接中… " + url);
         try {
             client = new WebSocketClient(new URI(url)) {
                 @Override
                 public void onOpen(ServerHandshake handshake) {
-                    send("AUTH " + token);
+                    send("AUTH " + authToken);
+                    if (!savedTokens.isEmpty()) {
+                        send("LOGIN " + savedTokens);
+                    }
                     main.post(() -> connected = true);
                 }
 
@@ -107,6 +117,8 @@ public class CloudActivity extends Activity {
                     } else if (message.equals("BAD_TOKEN")) {
                         status("令牌错误");
                         Toast.makeText(CloudActivity.this, "访问令牌错误", Toast.LENGTH_SHORT).show();
+                    } else if (message.equals("LOGIN_OK")) {
+                        status("已登录，正在载入游戏…");
                     }
                 }
 
@@ -149,6 +161,15 @@ public class CloudActivity extends Activity {
             client = null;
         }
         connected = false;
+    }
+
+    private String readSavedTokens() {
+        try {
+            JSONObject root = new JSONObject(new BridgeState(getApplication()).buildRuntimeJson());
+            return root.optJSONObject("tokens").toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private boolean onTouch(View v, MotionEvent event) {
@@ -203,27 +224,19 @@ public class CloudActivity extends Activity {
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         layout.setPadding(pad, pad, pad, pad);
         EditText urlInput = new EditText(this);
-        urlInput.setHint("ws://你的域名:8765 或 wss://你的域名");
+        urlInput.setHint("ws://飞牛NAS的IP:8765 或 wss://你的域名");
         urlInput.setText(prefs.getString(KEY_URL, ""));
-        EditText tokenInput = new EditText(this);
-        tokenInput.setHint("访问令牌");
-        tokenInput.setText(prefs.getString(KEY_TOKEN, "roco"));
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
         box.addView(urlInput);
-        box.addView(tokenInput);
         layout.addView(box);
         new AlertDialog.Builder(this)
-                .setTitle("云玩服务器设置")
-                .setMessage("连接 Linux Docker 容器中运行的原版 Flash")
+                .setTitle("云玩服务器地址")
+                .setMessage("只需填写飞牛 NAS 的地址，登录信息会自动同步")
                 .setView(layout)
                 .setPositiveButton("保存并连接", (d, w) -> {
                     String url = urlInput.getText().toString().trim();
-                    String token = tokenInput.getText().toString().trim();
-                    if (token.isEmpty()) {
-                        token = "roco";
-                    }
-                    prefs.edit().putString(KEY_URL, url).putString(KEY_TOKEN, token).apply();
+                    prefs.edit().putString(KEY_URL, url).putString(KEY_TOKEN, DEFAULT_TOKEN).apply();
                     connect();
                 })
                 .setNegativeButton(firstRun ? "稍后" : "取消", null)
