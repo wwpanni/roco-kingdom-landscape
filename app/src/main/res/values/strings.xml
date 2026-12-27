@@ -17,10 +17,10 @@
     <string name="menu_reload_login">重新加载登录页</string>
     <string name="menu_relogin">重新登录</string>
     <string name="menu_exit">退出</string>
-    <string name="menu_reload_note">修改画面或清晰度后会重新载入游戏。\n已保存的登录状态不受影响。</string>
+    <string name="menu_live_apply_note">画面与清晰度会立即生效，无需重新载入游戏。</string>
     <string name="menu_login_note">重新登录会清除已保存的 QQ 登录状态。</string>
-    <string name="choice_display_subtitle">选择后会自动重新载入游戏</string>
-    <string name="choice_render_subtitle">选择清晰度，切换后会自动重新载入游戏</string>
+    <string name="choice_display_subtitle">选择后立即生效，无需重新载入游戏</string>
+    <string name="choice_render_subtitle">选择清晰度，立即生效，无需重新载入游戏</string>
     <string name="choice_update_source_subtitle">选择应用内更新的下载来源</string>
     <string name="choice_display_stretch_desc">铺满屏幕，但画面会被横向拉伸</string>
     <string name="choice_display_fit_desc">保留原始比例，两侧留黑边</string>

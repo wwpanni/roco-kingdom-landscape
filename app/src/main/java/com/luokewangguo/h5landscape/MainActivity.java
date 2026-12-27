@@ -902,7 +902,7 @@ public class MainActivity extends Activity {
                 : R.string.menu_section_update);
         TextView noteView = content.findViewById(R.id.game_menu_note);
         noteView.setText(mode == MODE_RUFFLE
-                ? R.string.menu_reload_note
+                ? R.string.menu_live_apply_note
                 : R.string.menu_login_note);
 
         LinearLayout primaryRows = content.findViewById(R.id.game_menu_primary_rows);
@@ -1051,13 +1051,12 @@ public class MainActivity extends Activity {
                         return;
                     }
                     state.setFitDisplayMode(nextFit);
-                    autoReloadCount = 0;
                     Toast.makeText(this,
                             getString(R.string.display_switched,
                                     getString(nextFit
                                             ? R.string.display_fit : R.string.display_stretch)),
                             Toast.LENGTH_SHORT).show();
-                    recreateRuffleWebView();
+                    applyDisplayModeLive(nextFit);
                 });
     }
 
@@ -1082,13 +1081,34 @@ public class MainActivity extends Activity {
                         return;
                     }
                     state.setRenderLevel(index);
-                    autoReloadCount = 0;
                     Toast.makeText(this,
                             getString(R.string.render_switched,
                                     getString(renderLabelResId(index))),
                             Toast.LENGTH_SHORT).show();
-                    recreateRuffleWebView();
+                    applyDprCapLive(state.getDprCap());
                 });
+    }
+
+    private void applyDisplayModeLive(boolean fit) {
+        if (ruffleWebView == null || destroyed) {
+            return;
+        }
+        ruffleWebView.evaluateJavascript(
+                "(function(){if(window.__rocoSetDisplayMode){"
+                        + "window.__rocoSetDisplayMode(" + (fit ? "true" : "false") + ");"
+                        + "}})();",
+                null);
+    }
+
+    private void applyDprCapLive(float dprCap) {
+        if (ruffleWebView == null || destroyed) {
+            return;
+        }
+        ruffleWebView.evaluateJavascript(
+                "(function(){if(window.__rocoSetDprCap){"
+                        + "window.__rocoSetDprCap(" + dprCap + ");"
+                        + "}})();",
+                null);
     }
 
     private int renderLabelResId(int level) {

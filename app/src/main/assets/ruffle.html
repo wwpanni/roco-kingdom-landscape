@@ -6,7 +6,11 @@
   <title>洛克王国经典版</title>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
-    #container { position: fixed; inset: 0; background: #1b120c; }
+    #container { position: fixed; inset: 0; background: #000; overflow: hidden; }
+    #stage-wrap {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      width: 100%; height: 100%; background: #000;
+    }
     ruffle-player { width: 100%; height: 100%; }
     #fallback {
       position: fixed; left: 0; right: 0; bottom: 10px; z-index: 10;
@@ -16,7 +20,7 @@
   </style>
 </head>
 <body>
-<div id="container"></div>
+<div id="container"><div id="stage-wrap"></div></div>
 <div id="fallback">正在启动洛克王国经典版…</div>
 <script>
 (function () {
@@ -73,22 +77,67 @@
 
       // 手机通常按 3x 像素密度渲染，会把 960x560 的画面放大成 2670x1200 的
       // WASM 画布，非常吃 CPU/GPU。限制 Ruffle 画布的实际渲染倍率，再由 CSS 放大显示。
+      // 清晰度切换时原生层会调用 __rocoSetDprCap，Ruffle 下一帧自动调整画布尺寸。
+      var realDpr = window.devicePixelRatio || 1;
+      var dprCap = Number(cfg.dprCap);
+      if (!(dprCap > 0)) {
+        dprCap = 1.5;
+      }
       try {
-        var realDpr = window.devicePixelRatio || 1;
-        var dprCap = Number(cfg.dprCap);
-        if (!(dprCap > 0)) {
-          dprCap = 1.5;
-        }
         Object.defineProperty(window, 'devicePixelRatio', {
           configurable: true,
           get: function () { return Math.min(realDpr, dprCap); }
         });
       } catch (ignored) {
       }
+      window.__rocoSetDprCap = function (cap) {
+        var value = Number(cap);
+        if (value > 0) {
+          dprCap = value;
+        }
+      };
 
       // 经典版 main.swf 会自己把 Stage.align 设成左上角（TL），且把 scaleMode 设成 showAll。
-      // 用 forceAlign/forceScale 锁住，默认 exactFit 铺满全屏；也可切换成等比例居中。
+      // 用 forceAlign/forceScale 锁住；画面比例由承载 Ruffle 的容器控制：
+      // 全屏拉伸时容器铺满屏幕，等比例居中时容器采用 960x560 比例并居中。
+      // 原生层切换画面比例时调用 __rocoSetDisplayMode，无需重新加载游戏。
       var fitMode = cfg.displayMode === 'fit';
+      var stageRatio = 960 / 560;
+      var stageWrap = document.getElementById('stage-wrap');
+
+      function applyStageLayout() {
+        if (!stageWrap) {
+          return;
+        }
+        if (fitMode) {
+          var viewportWidth = window.innerWidth || 960;
+          var viewportHeight = window.innerHeight || 560;
+          var width = viewportWidth;
+          var height = width / stageRatio;
+          if (height > viewportHeight) {
+            height = viewportHeight;
+            width = height * stageRatio;
+          }
+          stageWrap.style.width = width + 'px';
+          stageWrap.style.height = height + 'px';
+        } else {
+          stageWrap.style.width = '100%';
+          stageWrap.style.height = '100%';
+        }
+      }
+
+      applyStageLayout();
+      window.__rocoSetDisplayMode = function (fit) {
+        fitMode = !!fit;
+        applyStageLayout();
+        window.dispatchEvent(new Event('resize'));
+      };
+      window.addEventListener('resize', function () {
+        if (fitMode) {
+          applyStageLayout();
+        }
+      });
+
       window.RufflePlayer = window.RufflePlayer || {};
       window.RufflePlayer.config = {
         autoplay: 'on',
@@ -103,7 +152,7 @@
         logLevel: 'warn',
         forceAlign: true,
         forceScale: true,
-        scale: fitMode ? 'showAll' : 'exactFit',
+        scale: 'exactFit',
         // 战斗技能名等动态文字使用设备字体“宋体”，Ruffle 默认内嵌的设备字体
         // 没有中文字形；改用浏览器 Canvas 字体渲染，让系统字体补全中文。
         deviceFontRenderer: typeof OffscreenCanvas !== 'undefined' ? 'canvas' : 'embedded',
@@ -166,7 +215,7 @@
       var tokens = cfg.tokens || {};
       var ruffle = window.RufflePlayer.newest();
       var player = ruffle.createPlayer();
-      document.getElementById('container').appendChild(player);
+      document.getElementById('stage-wrap').appendChild(player);
       keepTouchHoverAfterTap(player);
       hideRuffleModal(player);
       setTimeout(function () { hideRuffleModal(player); }, 1200);
