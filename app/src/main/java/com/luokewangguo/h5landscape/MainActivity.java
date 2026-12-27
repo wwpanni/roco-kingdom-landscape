@@ -90,6 +90,8 @@ public class MainActivity extends Activity {
     private static final int MODE_RUFFLE = 1;
     private static final long FALLBACK_SCAN_INTERVAL_MS = 1500L;
     private static final long COOKIE_SCAN_INTERVAL_MS = 2500L;
+    private static final long LOGIN_RECOVERY_PROMPT_DELAY_MS = 3000L;
+    private static final int LOGIN_RETRY_CONNECTIONS = 2;
     private static final int MAX_AUTO_RELOADS = 10;
     private static final int REQUEST_INSTALL_PERMISSION = 1002;
     private static final String[] TOKEN_KEYS = {"angel_uin", "angel_key", "skey", "pskey"};
@@ -117,6 +119,11 @@ public class MainActivity extends Activity {
     private Dialog menuDialog;
     private Dialog choiceDialog;
     private AlertDialog errorDialog;
+    private AlertDialog loginRecoveryDialog;
+    private int loginDirConnections;
+    private boolean loginZoneConnected;
+    private boolean loginRecoveryCheckScheduled;
+    private boolean loginRecoveryPrompted;
     private final Set<String> loggedExternalHosts = new HashSet<>();
 
     private UpdateManager updateManager;
@@ -150,6 +157,14 @@ public class MainActivity extends Activity {
             if (!destroyed && mode == MODE_LOGIN) {
                 mainHandler.postDelayed(this, COOKIE_SCAN_INTERVAL_MS);
             }
+        }
+    };
+
+    private final Runnable loginRecoveryPromptRunnable = new Runnable() {
+        @Override
+        public void run() {
+            loginRecoveryCheckScheduled = false;
+            maybeShowLoginRecoveryDialog();
         }
     };
 
@@ -191,6 +206,7 @@ public class MainActivity extends Activity {
             }
             state.setWsPort(wsPort);
             socketServer = new SocketBridgeServer(wsPort, state);
+            socketServer.setConnectionListener(this::onBridgeTcpConnected);
             socketServer.start();
 
             assetServer = new StaticAssetServer(this, state);
@@ -214,6 +230,77 @@ public class MainActivity extends Activity {
             return socket.getLocalPort();
         } catch (IOException exception) {
             return -1;
+        }
+    }
+
+    private void onBridgeTcpConnected(String host, int port) {
+        if (destroyed || mainHandler == null) {
+            return;
+        }
+        mainHandler.post(() -> handleBridgeTcpConnected(host, port));
+    }
+
+    private void handleBridgeTcpConnected(String host, int port) {
+        if (destroyed || mode != MODE_RUFFLE || host == null) {
+            return;
+        }
+        String lowerHost = host.trim().toLowerCase(Locale.US);
+        if ("dir.17roco.qq.com".equals(lowerHost)) {
+            loginZoneConnected = false;
+            loginDirConnections++;
+            if (!loginRecoveryPrompted && !loginRecoveryCheckScheduled
+                    && loginDirConnections >= LOGIN_RETRY_CONNECTIONS) {
+                loginRecoveryCheckScheduled = true;
+                state.log("检测到目录服务器多次重连，等待后确认登录状态");
+                mainHandler.postDelayed(loginRecoveryPromptRunnable,
+                        LOGIN_RECOVERY_PROMPT_DELAY_MS);
+            }
+            return;
+        }
+        if (lowerHost.startsWith("zone") && lowerHost.endsWith(".17roco.qq.com")) {
+            loginZoneConnected = true;
+            loginDirConnections = 0;
+            loginRecoveryPrompted = false;
+            if (loginRecoveryCheckScheduled) {
+                mainHandler.removeCallbacks(loginRecoveryPromptRunnable);
+                loginRecoveryCheckScheduled = false;
+            }
+            dismissLoginRecoveryDialog();
+        }
+    }
+
+    private void maybeShowLoginRecoveryDialog() {
+        if (destroyed || isFinishing() || mode != MODE_RUFFLE || loginZoneConnected
+                || loginRecoveryPrompted || loginRecoveryDialog != null) {
+            return;
+        }
+        if (menuDialog != null || choiceDialog != null || errorDialog != null
+                || updateAvailableDialog != null || updateDownloadDialog != null) {
+            return;
+        }
+        loginRecoveryPrompted = true;
+        state.log("服务器选择长时间重试，提示检查登录状态");
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.login_recovery_title)
+                .setMessage(R.string.login_recovery_message)
+                .setPositiveButton(R.string.login_recovery_relogin,
+                        (d, which) -> showLogin())
+                .setNegativeButton(R.string.login_recovery_wait, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (loginRecoveryDialog == d) {
+                loginRecoveryDialog = null;
+            }
+        });
+        loginRecoveryDialog = dialog;
+        dialog.show();
+    }
+
+    private void dismissLoginRecoveryDialog() {
+        AlertDialog dialog = loginRecoveryDialog;
+        loginRecoveryDialog = null;
+        if (dialog != null) {
+            dialog.dismiss();
         }
     }
 
@@ -682,6 +769,14 @@ public class MainActivity extends Activity {
         if (destroyed || httpPort <= 0) {
             return;
         }
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(loginRecoveryPromptRunnable);
+        }
+        loginDirConnections = 0;
+        loginZoneConnected = false;
+        loginRecoveryCheckScheduled = false;
+        loginRecoveryPrompted = false;
+        dismissLoginRecoveryDialog();
         WebView webView;
         try {
             webView = new WebView(this);
@@ -1231,6 +1326,7 @@ public class MainActivity extends Activity {
         dismissMenuDialog();
         dismissChoiceDialog();
         dismissErrorDialog();
+        dismissLoginRecoveryDialog();
     }
 
     // ---------------------------------------------------------------- updates

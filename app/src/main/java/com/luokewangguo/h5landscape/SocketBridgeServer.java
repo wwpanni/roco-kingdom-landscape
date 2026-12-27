@@ -27,14 +27,23 @@ import java.util.concurrent.ConcurrentHashMap;
 final class SocketBridgeServer extends WebSocketServer {
     private static final String TAG = "RocoClassic";
 
+    interface ConnectionListener {
+        void onTcpConnected(String host, int port);
+    }
+
     private final BridgeState state;
     private final Map<WebSocket, Upstream> connections = new ConcurrentHashMap<>();
+    private volatile ConnectionListener connectionListener;
 
     SocketBridgeServer(int port, BridgeState state) {
         super(new InetSocketAddress("127.0.0.1", port));
         this.state = state;
         setReuseAddr(true);
         setConnectionLostTimeout(0);
+    }
+
+    void setConnectionListener(ConnectionListener listener) {
+        connectionListener = listener;
     }
 
     @Override
@@ -69,6 +78,10 @@ final class SocketBridgeServer extends WebSocketServer {
             connections.put(webSocket, upstream);
             state.log("SocketBridge TCP 已连接 " + host + ":" + port);
             upstream.startReader();
+            ConnectionListener listener = connectionListener;
+            if (listener != null) {
+                listener.onTcpConnected(host, port);
+            }
         } catch (IOException exception) {
             state.log("SocketBridge TCP 连接失败 " + host + ":" + port
                     + " (" + exception.getClass().getSimpleName() + ")");

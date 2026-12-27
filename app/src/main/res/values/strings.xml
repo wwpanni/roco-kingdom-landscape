@@ -33,6 +33,10 @@
     <string name="error_title">出错了</string>
     <string name="login_load_failed">登录页加载失败，请检查网络后重试。</string>
     <string name="ruffle_load_failed">游戏页面加载失败。</string>
+    <string name="login_recovery_title">登录状态可能已过期</string>
+    <string name="login_recovery_message">游戏长时间停在服务器选择界面，可能是保存的登录会话已经失效。\n\n可以重新登录 QQ 获取新的游戏会话；如果只是网络较慢，也可以继续等待。</string>
+    <string name="login_recovery_relogin">重新登录</string>
+    <string name="login_recovery_wait">继续等待</string>
     <string name="server_start_failed">本地服务启动失败，无法继续。</string>
     <string name="learned_server">发现服务器地址 %1$s:%2$d，正在重连…</string>
     <string name="auto_reload_limit">自动重连次数过多，请手动重新加载</string>
