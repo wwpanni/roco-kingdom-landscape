@@ -49,9 +49,9 @@ public class PlayerActivity extends GameActivity {
     private native void requestContextMenu();
     private native void runContextMenuCallback(int index);
     private native void clearContextMenu();
-    private native void nativeTouchDown(float x, float y);
-    private native void nativeTouchMove(float x, float y);
-    private native void nativeTouchUp(float x, float y);
+    private native void nativeTouchDown(double x, double y);
+    private native void nativeTouchMove(double x, double y);
+    private native void nativeTouchUp(double x, double y);
 
     @SuppressWarnings("unused")
     private long eventLoopHandle;
