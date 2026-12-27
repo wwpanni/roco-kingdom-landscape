@@ -1,27 +1,12 @@
-FROM ubuntu:22.04
+# 预装 Xvfb / ffmpeg / X11 / GTK / Python 的 GUI 基础镜像，避免 apt 源问题
+FROM jlesage/baseimage-gui:ubuntu-22.04-v4
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DISPLAY=:99
 ENV PALE_MOON_VERSION=35.1.1
 ENV FLASH_VERSION=32.0.0.465
 
-# 用 HTTP 国内源（基础镜像尚无 ca-certificates，不能用 https 源），更新失败自动切阿里云
-RUN cp /etc/apt/sources.list /etc/apt/sources.list.bak; \
-    sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; \
-            s|http://security.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
-        /etc/apt/sources.list; \
-    (apt-get update -o Acquire::Retries=3 \
-      || (sed -i 's|mirrors.tuna.tsinghua.edu.cn|mirrors.aliyun.com|g' /etc/apt/sources.list \
-          && apt-get update -o Acquire::Retries=3)) \
-    && apt-get install -y --no-install-recommends \
-        xvfb xdotool ffmpeg python3 python3-pip python3-websockets \
-        curl ca-certificates xz-utils tar gzip \
-        libgtk-3-0 libdbus-glib-1-2 libasound2 libxt6 libx11-6 \
-        libxrender1 libxext6 libxcomposite1 libxdamage1 libxfixes3 \
-        libxrandr1 libxi1 libxinerama1 libxcursor1 libxss1 \
-        libnss3 libnspr4 libfontconfig1 libfreetype6 libgl1 libglib2.0-0 \
-        fonts-noto-cjk \
-    && rm -rf /var/lib/apt/lists/*
+# 基础镜像已自带 Xvfb / ffmpeg / xdotool / python3 / curl / ca-certificates，无需 apt
 
 # Pale Moon（支持 NPAPI 的浏览器）+ 去时间炸弹的 Flash Player 32 NPAPI
 RUN set -eux; \
