@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>洛克王国经典版</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 960px; height: 560px; overflow: hidden; background: #000; }
+  object, embed { width: 960px; height: 560px; display: block; }
+</style>
+</head>
+<body>
+<script>
+  window.get_platfrom_src = function () { return 2; };
+  window.getCookie = function (name) {
+    try {
+      var tokens = window.__ROCO_TOKENS__ || {};
+      if (tokens[name] != null) return tokens[name];
+      var prefix = name + '=';
+      var parts = document.cookie ? document.cookie.split('; ') : [];
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].indexOf(prefix) === 0) return decodeURIComponent(parts[i].substring(prefix.length));
+      }
+    } catch (ignored) {}
+    return null;
+  };
+  window.tti = function () { return null; };
+  window.ttiToString = function () { return ''; };
+  window.reflashHTML = function () {};
+  window.startPay = function () { return null; };
+  window.AddFav = function () {};
+</script>
+<object id="roco" type="application/x-shockwave-flash"
+        data="https://res.17roco.qq.com/main.swf?__TS__"
+        width="960" height="560">
+  <param name="movie" value="https://res.17roco.qq.com/main.swf?__TS__">
+  <param name="allowScriptAccess" value="always">
+  <param name="allowNetworking" value="all">
+  <param name="quality" value="low">
+  <param name="wmode" value="window">
+  <param name="scale" value="exactfit">
+  <param name="flashvars" value="__FLASHVARS__">
+  <embed src="https://res.17roco.qq.com/main.swf?__TS__"
+         width="960" height="560"
+         allowscriptaccess="always" allownetworking="all"
+         quality="low" wmode="window" scale="exactfit"
+         flashvars="__FLASHVARS__"
+         type="application/x-shockwave-flash">
+</object>
+</body>
+</html>

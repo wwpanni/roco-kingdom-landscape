@@ -971,6 +971,7 @@ public class MainActivity extends Activity {
     private static final int ACTION_CHOOSE_DISPLAY = 6;
     private static final int ACTION_CHOOSE_RENDER = 7;
     private static final int ACTION_EXIT = 8;
+    private static final int ACTION_CLOUD = 9;
 
     private void showMenu() {
         if (destroyed) {
@@ -1029,6 +1030,8 @@ public class MainActivity extends Activity {
         }
         addMenuAction(secondaryRows, getString(R.string.menu_relogin), null,
                 ACTION_RELOGIN, false);
+        addMenuAction(secondaryRows, getString(R.string.menu_cloud), null,
+                ACTION_CLOUD, false);
         addMenuAction(secondaryRows, getString(R.string.menu_exit), null,
                 ACTION_EXIT, true);
 
@@ -1120,6 +1123,10 @@ public class MainActivity extends Activity {
                 break;
             case ACTION_EXIT:
                 finish();
+                break;
+            case ACTION_CLOUD:
+                dismissMenuDialog();
+                startActivity(new Intent(this, CloudActivity.class));
                 break;
             default:
                 break;

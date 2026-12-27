@@ -34,6 +34,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CloudActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
+
         <!-- 只读、未导出，仅通过临时 URI 授权把更新 APK 交给系统安装程序。 -->
         <provider
             android:name=".UpdateFileProvider"

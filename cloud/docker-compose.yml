@@ -1,0 +1,19 @@
+services:
+  roco:
+    build: .
+    image: roco-cloud:latest
+    container_name: roco-cloud
+    restart: unless-stopped
+    ports:
+      - "${ROCO_PORT:-8765}:8765"
+    environment:
+      ROCO_TOKEN: "${ROCO_TOKEN:-change-me}"
+      ROCO_TOKENS: "${ROCO_TOKENS:-{}}"
+      ROCO_FPS: "${ROCO_FPS:-20}"
+      ROCO_QUALITY: "${ROCO_QUALITY:-5}"
+      ROCO_WIDTH: "960"
+      ROCO_HEIGHT: "560"
+    # 有 GPU 时可取消注释以启用硬件编码（当前 MJPEG 用 CPU 也足够）
+    # devices:
+    #   - /dev/dri:/dev/dri
+    shm_size: 256mb
