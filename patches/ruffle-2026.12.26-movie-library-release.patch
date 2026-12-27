@@ -1,0 +1,253 @@
+diff --git a/core/src/avm2.rs b/core/src/avm2.rs
+index b500c9c01..7773778cb 100644
+--- a/core/src/avm2.rs
++++ b/core/src/avm2.rs
+@@ -408,6 +408,22 @@ impl<'gc> Avm2<'gc> {
+         bucket.push(object.downgrade());
+     }
+ 
++    /// Stops broadcasting frame events to the display objects of an unloaded movie.
++    /// Without this, an orphaned timeline keeps receiving them until it is garbage collected.
++    pub fn unregister_broadcast_listeners_of_movie(
++        context: &mut UpdateContext<'gc>,
++        movie: SwfMovie<'gc>,
++    ) {
++        for bucket in context.avm2.broadcast_list.values_mut() {
++            bucket.retain(|entry| match entry.upgrade(context.gc_context) {
++                Some(object) => !object
++                    .as_display_object()
++                    .is_some_and(|dobj| SwfMovie::ptr_eq(&dobj.movie(), &movie)),
++                None => false,
++            });
++        }
++    }
++
+     /// Applies pending worker state changes and dispatches their
+     /// `workerState` events. Workers queued by those event handlers are left
+     /// for the next call.
+diff --git a/core/src/avm2/globals/flash/display/loader.rs b/core/src/avm2/globals/flash/display/loader.rs
+index d9f22f161..752af02ad 100644
+--- a/core/src/avm2/globals/flash/display/loader.rs
++++ b/core/src/avm2/globals/flash/display/loader.rs
+@@ -15,7 +15,7 @@ use crate::avm2::object::LoaderStream;
+ use crate::avm2::object::TObject as _;
+ use crate::avm2::parameters::ParametersExt;
+ use crate::avm2::value::Value;
+-use crate::avm2::{Error, Object};
++use crate::avm2::{Avm2, Error, Object};
+ use crate::avm2_stub_method;
+ use crate::backend::navigator::{NavigationMethod, Request};
+ use crate::config::NetworkingAccessMode;
+@@ -323,6 +323,24 @@ pub fn unload<'gc>(
+     activation: &mut Activation<'_, 'gc>,
+     this: Value<'gc>,
+     _args: FunctionArgs<'_, 'gc>,
++) -> Result<Value<'gc>, Error<'gc>> {
++    unload_impl(activation, this, false, false)
++}
++
++pub fn unload_and_stop<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    this: Value<'gc>,
++    args: FunctionArgs<'_, 'gc>,
++) -> Result<Value<'gc>, Error<'gc>> {
++    avm2_stub_method!(activation, "flash.display.Loader", "unloadAndStop");
++    unload_impl(activation, this, true, args.get_bool(0))
++}
++
++fn unload_impl<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    this: Value<'gc>,
++    stop: bool,
++    gc_requested: bool,
+ ) -> Result<Value<'gc>, Error<'gc>> {
+     let this = this.as_object().unwrap();
+ 
+@@ -333,16 +351,35 @@ pub fn unload<'gc>(
+ 
+     let loader_info = loader_info.as_loader_info_object().unwrap();
+ 
++    let loaded_movie = match loader_info.loader_stream() {
++        LoaderStream::Swf(movie, _) => Some(movie),
++        LoaderStream::NotYetLoaded(..) => None,
++    };
++
+     loader_info.unload(activation.context);
+ 
+-    Ok(Value::Undefined)
+-}
++    if let Some(movie) = loaded_movie
++        && !SwfMovie::ptr_eq(&movie, activation.context.root_swf)
++    {
++        // The game uses Loader.unload() as well as unloadAndStop(), so both must give up the
++        // symbol library; otherwise every loaded SWF/image stays alive for the player's lifetime.
++        Avm2::unregister_broadcast_listeners_of_movie(activation.context, movie);
++        activation.context.library.release_movie(movie);
++        let accumulated_due = activation
++            .context
++            .library
++            .take_released_bytes_if_due(4 * 1024 * 1024);
++        let request_gc = if stop {
++            gc_requested
++        } else {
++            // Large movies are released promptly; many small images are batched until enough
++            // garbage has accumulated for a full GC to be worthwhile.
++            movie.compressed_len() >= 256 * 1024 || accumulated_due
++        };
++        if request_gc {
++            *activation.context.needs_gc = true;
++        }
++    }
+ 
+-pub fn unload_and_stop<'gc>(
+-    activation: &mut Activation<'_, 'gc>,
+-    this: Value<'gc>,
+-    args: FunctionArgs<'_, 'gc>,
+-) -> Result<Value<'gc>, Error<'gc>> {
+-    avm2_stub_method!(activation, "flash.display.Loader", "unloadAndStop");
+-    unload(activation, this, args)
++    Ok(Value::Undefined)
+ }
+diff --git a/core/src/context.rs b/core/src/context.rs
+index ae41a6ff2..f39880b52 100644
+--- a/core/src/context.rs
++++ b/core/src/context.rs
+@@ -101,6 +101,9 @@ pub struct UpdateContext<'gc> {
+     /// Requests that the player re-renders after this execution (e.g. due to `updateAfterEvent`).
+     pub needs_render: &'gc mut bool,
+ 
++    /// Requests a full garbage collection after this update (e.g. after unloading a movie).
++    pub needs_gc: &'gc mut bool,
++
+     /// The root SWF file.
+     pub root_swf: &'gc mut SwfMovie<'gc>,
+ 
+diff --git a/core/src/library.rs b/core/src/library.rs
+index 8954fb23e..ce5c07ea4 100644
+--- a/core/src/library.rs
++++ b/core/src/library.rs
+@@ -85,6 +85,12 @@ impl<'gc> Avm2ClassRegistry<'gc> {
+         }
+         self.class_map.insert(class_def, MovieSymbol(movie, symbol));
+     }
++
++    /// Forget every class associated with a symbol of the given movie.
++    fn release_movie(&mut self, movie: SwfMovie<'gc>) {
++        self.class_map
++            .retain(|_, MovieSymbol(symbol_movie, _)| !SwfMovie::ptr_eq(symbol_movie, &movie));
++    }
+ }
+ 
+ /// Symbol library for a single given SWF.
+@@ -397,6 +403,10 @@ impl<'gc> MovieLibraries<'gc> {
+     fn known_movies(&self) -> impl Iterator<Item = SwfMovie<'gc>> {
+         self.0.keys().copied()
+     }
++
++    fn remove(&mut self, movie: SwfMovie<'gc>) -> Option<MovieLibrary<'gc>> {
++        self.0.remove(&movie)
++    }
+ }
+ 
+ /// Symbol library for multiple movies.
+@@ -430,6 +440,9 @@ pub struct Library<'gc> {
+     /// A list of the symbols associated with specific AVM2 constructor
+     /// prototypes.
+     avm2_class_registry: Avm2ClassRegistry<'gc>,
++
++    /// Compressed bytes of unloaded movies since the last GC request.
++    released_movie_bytes: usize,
+ }
+ 
+ impl<'gc> Library<'gc> {
+@@ -443,6 +456,7 @@ impl<'gc> Library<'gc> {
+             default_font_names: Default::default(),
+             default_font_cache: Default::default(),
+             avm2_class_registry: Default::default(),
++            released_movie_bytes: 0,
+         }
+     }
+ 
+@@ -458,6 +472,37 @@ impl<'gc> Library<'gc> {
+         self.movie_libraries.known_movies()
+     }
+ 
++    /// Drops the symbol library of a movie that has been unloaded.
++    ///
++    /// Libraries are otherwise kept for the lifetime of the player, and a library holds its movie,
++    /// every character defined by it (with their shape and bitmap handles) and the AVM2 classes
++    /// bound to its symbols. Releasing it lets the garbage collector reclaim all of that once no
++    /// display object or script refers to the movie any more.
++    ///
++    /// Objects created from the movie that are still alive keep what they already hold, but can no
++    /// longer instantiate further symbols from it.
++    pub fn release_movie(&mut self, movie: SwfMovie<'gc>) -> bool {
++        self.avm2_class_registry.release_movie(movie);
++        let removed = self.movie_libraries.remove(movie).is_some();
++        if removed {
++            self.released_movie_bytes = self
++                .released_movie_bytes
++                .saturating_add(movie.compressed_len());
++        }
++        removed
++    }
++
++    /// Returns whether enough unloaded movie data has accumulated to justify a full GC,
++    /// resetting the counter when it does.
++    pub fn take_released_bytes_if_due(&mut self, threshold: usize) -> bool {
++        if self.released_movie_bytes >= threshold {
++            self.released_movie_bytes = 0;
++            true
++        } else {
++            false
++        }
++    }
++
+     /// Returns the default Font implementations behind the built in names (ie `_sans`)
+     pub fn default_font(
+         &mut self,
+diff --git a/core/src/player.rs b/core/src/player.rs
+index 9c2126062..9a9e1a70f 100644
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -342,6 +342,7 @@ pub struct Player {
+ 
+     run_state: RunState,
+     needs_render: bool,
++    needs_gc: bool,
+ 
+     renderer: Box<dyn RenderBackend>,
+     audio: Box<dyn AudioBackend>,
+@@ -2336,6 +2337,7 @@ impl Player {
+                 timers,
+                 current_context_menu,
+                 needs_render: &mut this.needs_render,
++                needs_gc: &mut this.needs_gc,
+                 avm1,
+                 avm2,
+                 external_interface,
+@@ -2427,6 +2429,16 @@ impl Player {
+ 
+         // GC
+         self.gc_arena.borrow_mut().collect_debt();
++        if std::mem::take(&mut self.needs_gc) {
++            // A movie was unloaded and asked us to collect its library promptly instead of
++            // waiting for the collector's allocation debt. Finish any in-progress cycle first,
++            // since it may have marked the newly-unloaded content as reachable.
++            let mut arena = self.gc_arena.borrow_mut();
++            if arena.collection_phase() != gc_arena::arena::CollectionPhase::Sleeping {
++                arena.finish_cycle();
++            }
++            arena.finish_cycle();
++        }
+ 
+         rval
+     }
+@@ -3141,6 +3153,7 @@ impl PlayerBuilder {
+                     RunState::Suspended
+                 },
+                 needs_render: true,
++                needs_gc: false,
+                 self_reference: self_ref.clone(),
+                 load_behavior: self.load_behavior,
+                 spoofed_url: self.spoofed_url.clone(),
