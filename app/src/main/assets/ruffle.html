@@ -24,6 +24,32 @@
 <div id="fallback">正在启动洛克王国经典版…</div>
 <script>
 (function () {
+  // 官方经典版页面启用了 allowScriptAccess="always"，游戏会通过 ExternalInterface
+  // 调用这些页面函数。缺少它们时，像“我的仓库”这类未先判断 available 的调用会
+  // 抛错并中断后续逻辑；这里补齐常用入口，平台值 2 与官方经典版页面一致。
+  window.get_platfrom_src = function () { return 2; };
+  window.getCookie = function (name) {
+    try {
+      var prefix = name + '=';
+      var parts = document.cookie ? document.cookie.split('; ') : [];
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].indexOf(prefix) === 0) {
+          return decodeURIComponent(parts[i].substring(prefix.length));
+        }
+      }
+    } catch (ignored) {
+    }
+    return null;
+  };
+  window.tti = function () { return null; };
+  window.ttiToString = function () { return ''; };
+  window.reflashHTML = function () {};
+  window.startPay = function () { return null; };
+  window.AddFav = function () {};
+})();
+</script>
+<script>
+(function () {
   // 只把 “Missing WebSocket proxy” 转给原生层用于补齐服务器映射，其余日志留在浏览器控制台。
   function send(level, args) {
     try {
@@ -143,6 +169,7 @@
         autoplay: 'on',
         unmuteOverlay: 'hidden',
         openUrlMode: 'deny',
+        allowScriptAccess: true,
         allowNetworking: 'all',
         warnOnUnsupportedContent: true,
         showSwfDownload: false,
