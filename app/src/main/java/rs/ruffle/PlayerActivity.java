@@ -62,6 +62,7 @@ public class PlayerActivity extends GameActivity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         addContentView(overlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        statusView.postDelayed(() -> statusView.setVisibility(android.view.View.GONE), 8000);
     }
 
     @SuppressWarnings("unused")
@@ -74,6 +75,7 @@ public class PlayerActivity extends GameActivity {
             statusLines.append(status);
             if (statusView != null) {
                 statusView.setText(statusLines.toString());
+                statusView.setVisibility(android.view.View.VISIBLE);
             }
         });
     }
