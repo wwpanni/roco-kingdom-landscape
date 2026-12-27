@@ -237,6 +237,52 @@
     }
   }
 
+  // 触屏连点会很快堆出多个请求；官方仓库模块遇到密集请求时可能一直停在加载中。
+  // 给画布触摸点击加一个最小间隔，只吞掉同一节奏内的额外点击，不影响正常单次操作。
+  var MIN_TOUCH_TAP_INTERVAL_MS = 450;
+
+  function limitTouchTapRate(player) {
+    try {
+      var shadow = player.shadowRoot;
+      if (!shadow) {
+        return;
+      }
+      var lastAcceptedDown = 0;
+      var suppressed = {};
+      shadow.addEventListener('pointerdown', function (event) {
+        var pointerType = event.pointerType;
+        var target = event.target;
+        if ((pointerType !== 'touch' && pointerType !== 'pen')
+            || !target || target.tagName !== 'CANVAS') {
+          return;
+        }
+        var now = Date.now();
+        if (now - lastAcceptedDown < MIN_TOUCH_TAP_INTERVAL_MS) {
+          suppressed[event.pointerId] = true;
+          event.stopImmediatePropagation();
+          event.preventDefault();
+          return;
+        }
+        lastAcceptedDown = now;
+      }, true);
+
+      function suppressIfNeeded(event) {
+        if (!suppressed[event.pointerId]) {
+          return;
+        }
+        event.stopImmediatePropagation();
+        if (event.type === 'pointerup' || event.type === 'pointercancel') {
+          delete suppressed[event.pointerId];
+        }
+      }
+
+      shadow.addEventListener('pointermove', suppressIfNeeded, true);
+      shadow.addEventListener('pointerup', suppressIfNeeded, true);
+      shadow.addEventListener('pointercancel', suppressIfNeeded, true);
+    } catch (ignored) {
+    }
+  }
+
   function startRuffle(cfg) {
     try {
       var tokens = cfg.tokens || {};
@@ -244,6 +290,7 @@
       var player = ruffle.createPlayer();
       document.getElementById('stage-wrap').appendChild(player);
       keepTouchHoverAfterTap(player);
+      limitTouchTapRate(player);
       hideRuffleModal(player);
       setTimeout(function () { hideRuffleModal(player); }, 1200);
       setTimeout(function () { hideRuffleModal(player); }, 3500);

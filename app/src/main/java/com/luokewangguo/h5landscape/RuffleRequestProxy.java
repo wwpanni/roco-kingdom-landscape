@@ -1,11 +1,14 @@
 package com.luokewangguo.h5landscape;
 
 import android.net.Uri;
+import android.util.LruCache;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -28,6 +31,17 @@ final class RuffleRequestProxy {
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+    private static final int MAX_ASSET_CACHE_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_CACHEABLE_ASSET_BYTES = 8 * 1024 * 1024;
+    private static final int ASSET_ATTEMPTS = 3;
+    private static final long ASSET_RETRY_DELAY_MS = 200L;
+    private static final LruCache<String, CachedAsset> ASSET_CACHE =
+            new LruCache<String, CachedAsset>(MAX_ASSET_CACHE_BYTES) {
+                @Override
+                protected int sizeOf(String key, CachedAsset value) {
+                    return value.body.length;
+                }
+            };
 
     private RuffleRequestProxy() {
     }
@@ -60,6 +74,9 @@ final class RuffleRequestProxy {
         if (!"GET".equals(method) && !"HEAD".equals(method)) {
             state.log("HTTP " + method + " 未代理(WebView 不提供请求体): " + safeHostPath(uri));
             return null;
+        }
+        if (isCacheableAsset(uri, method, requestHeaders)) {
+            return interceptCachedAsset(state, uri, requestHeaders, origin);
         }
 
         HttpURLConnection connection = null;
@@ -147,6 +164,215 @@ final class RuffleRequestProxy {
                 connection.disconnect();
             }
             return errorResponse(origin, "upstream fetch failed");
+        }
+    }
+
+    private static WebResourceResponse interceptCachedAsset(BridgeState state, Uri uri,
+            Map<String, String> requestHeaders, String origin) {
+        String cacheKey = uri.toString();
+        CachedAsset cached = ASSET_CACHE.get(cacheKey);
+        if (cached == null) {
+            try {
+                cached = fetchAsset(state, uri, requestHeaders);
+                if (shouldCache(cached)) {
+                    ASSET_CACHE.put(cacheKey, cached);
+                }
+            } catch (Exception exception) {
+                state.log("HTTP 代理失败 " + safeHostPath(uri) + " ("
+                        + exception.getClass().getSimpleName() + ")");
+                return errorResponse(origin, "upstream fetch failed");
+            }
+        }
+        return cached.toResponse(origin);
+    }
+
+    private static CachedAsset fetchAsset(BridgeState state, Uri uri,
+            Map<String, String> requestHeaders) throws IOException {
+        IOException lastError = null;
+        for (int attempt = 1; attempt <= ASSET_ATTEMPTS; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                connection = openAssetConnection(uri, requestHeaders);
+                int status = connection.getResponseCode();
+                if (isRetryableStatus(status) && attempt < ASSET_ATTEMPTS) {
+                    state.log("HTTP 资源重试 " + safeHostPath(uri) + " -> " + status);
+                    sleepBeforeRetry(attempt);
+                    continue;
+                }
+                InputStream data = status >= 400
+                        ? connection.getErrorStream() : connection.getInputStream();
+                byte[] body = readAll(data);
+                String mime = "application/octet-stream";
+                String encoding = null;
+                String contentType = connection.getContentType();
+                if (contentType != null) {
+                    int semicolon = contentType.indexOf(';');
+                    String base = (semicolon >= 0
+                            ? contentType.substring(0, semicolon) : contentType).trim();
+                    if (!base.isEmpty()) {
+                        mime = base;
+                    }
+                    int charset = contentType.toLowerCase(Locale.US).indexOf("charset=");
+                    if (charset >= 0) {
+                        encoding = contentType.substring(charset + "charset=".length()).trim();
+                        int end = encoding.indexOf(';');
+                        if (end >= 0) {
+                            encoding = encoding.substring(0, end);
+                        }
+                        encoding = encoding.replace("\"", "").trim();
+                        if (encoding.isEmpty()) {
+                            encoding = null;
+                        }
+                    }
+                }
+                if (status != HttpURLConnection.HTTP_OK
+                        && status != HttpURLConnection.HTTP_PARTIAL) {
+                    state.log("HTTP GET " + safeHostPath(uri) + " -> " + status);
+                }
+                String reason = connection.getResponseMessage();
+                if (reason == null) {
+                    reason = status == HttpURLConnection.HTTP_OK ? "OK" : "";
+                }
+                return new CachedAsset(status, reason, mime, encoding,
+                        connection.getHeaderField("Cache-Control"), body);
+            } catch (IOException exception) {
+                lastError = exception;
+                if (attempt >= ASSET_ATTEMPTS) {
+                    break;
+                }
+                state.log("HTTP 资源重试 " + safeHostPath(uri) + " ("
+                        + exception.getClass().getSimpleName() + ")");
+                sleepBeforeRetry(attempt);
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }
+        throw lastError == null ? new IOException("asset fetch failed") : lastError;
+    }
+
+    private static HttpURLConnection openAssetConnection(Uri uri,
+            Map<String, String> requestHeaders) throws IOException {
+        URL url = new URL(uri.toString());
+        if ("http".equalsIgnoreCase(url.getProtocol())) {
+            url = new URL("https", url.getHost(), 443, url.getFile());
+        }
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setInstanceFollowRedirects(true);
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(30000);
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("User-Agent", DESKTOP_UA);
+        connection.setRequestProperty("Accept", "*/*");
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        connection.setRequestProperty("Referer", "https://17roco.qq.com/");
+        String accept = requestHeaders.get("Accept");
+        if (accept != null && !accept.isEmpty()) {
+            connection.setRequestProperty("Accept", accept);
+        }
+        try {
+            String cookies = CookieManager.getInstance().getCookie(uri.toString());
+            if (cookies != null && !cookies.isEmpty()) {
+                connection.setRequestProperty("Cookie", cookies);
+            }
+        } catch (Exception ignored) {
+        }
+        return connection;
+    }
+
+    private static boolean isCacheableAsset(Uri uri, String method,
+            Map<String, String> requestHeaders) {
+        if (!"GET".equals(method) || !"res.17roco.qq.com".equalsIgnoreCase(uri.getHost())) {
+            return false;
+        }
+        for (String key : requestHeaders.keySet()) {
+            if ("range".equalsIgnoreCase(key)) {
+                return false;
+            }
+        }
+        String path = uri.getPath();
+        if (path == null) {
+            return false;
+        }
+        String lower = path.toLowerCase(Locale.US);
+        if (lower.contains("/cgi-bin/") || lower.contains("/fcgi-bin/")) {
+            return false;
+        }
+        return lower.endsWith(".swf") || lower.endsWith(".png")
+                || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".gif") || lower.endsWith(".webp")
+                || lower.endsWith(".bmp") || lower.endsWith(".mp3")
+                || lower.endsWith(".ogg") || lower.endsWith(".wav")
+                || lower.endsWith(".xml") || lower.endsWith(".json")
+                || lower.endsWith(".txt") || lower.endsWith(".css")
+                || lower.endsWith(".js") || lower.endsWith(".ttf")
+                || lower.endsWith(".otf") || lower.endsWith(".fnt")
+                || lower.endsWith(".atf");
+    }
+
+    private static boolean shouldCache(CachedAsset asset) {
+        if (asset.status != HttpURLConnection.HTTP_OK
+                || asset.body.length > MAX_CACHEABLE_ASSET_BYTES) {
+            return false;
+        }
+        if (asset.cacheControl == null) {
+            return true;
+        }
+        String lower = asset.cacheControl.toLowerCase(Locale.US);
+        return !lower.contains("no-store") && !lower.contains("private");
+    }
+
+    private static boolean isRetryableStatus(int status) {
+        return status == 408 || status == 429 || (status >= 500 && status <= 599);
+    }
+
+    private static void sleepBeforeRetry(int attempt) {
+        try {
+            Thread.sleep(ASSET_RETRY_DELAY_MS * attempt);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static byte[] readAll(InputStream data) throws IOException {
+        if (data == null) {
+            return new byte[0];
+        }
+        try (InputStream input = data; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static final class CachedAsset {
+        final int status;
+        final String reason;
+        final String mime;
+        final String encoding;
+        final String cacheControl;
+        final byte[] body;
+
+        CachedAsset(int status, String reason, String mime, String encoding,
+                String cacheControl, byte[] body) {
+            this.status = status;
+            this.reason = reason;
+            this.mime = mime;
+            this.encoding = encoding;
+            this.cacheControl = cacheControl;
+            this.body = body;
+        }
+
+        WebResourceResponse toResponse(String origin) {
+            Map<String, String> headers = corsHeaders(origin);
+            headers.put("Cache-Control",
+                    cacheControl == null ? "no-store" : cacheControl);
+            return new WebResourceResponse(mime, encoding, status, reason, headers,
+                    new ByteArrayInputStream(body));
         }
     }
 
