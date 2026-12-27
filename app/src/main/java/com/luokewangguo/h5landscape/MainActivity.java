@@ -195,7 +195,8 @@ public class MainActivity extends Activity {
         } else {
             showLogin();
         }
-        checkForUpdates(false);
+        checkForUpdates(getIntent() != null
+                && getIntent().getBooleanExtra("check_update", false));
     }
 
     private boolean startBridgeServers() {

@@ -1,19 +1,20 @@
 package rs.ruffle;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
-import android.content.res.AssetManager;
 import android.os.Bundle;
-import java.io.InputStream;
-import java.io.ByteArrayOutputStream;
 import android.util.Log;
 import android.util.TypedValue;
-import android.view.SurfaceView;
+import android.view.KeyEvent;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.app.AlertDialog;
 
 import com.google.androidgamesdk.GameActivity;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 
 /**
  * Android 原生 Ruffle 播放器 Activity。
@@ -44,25 +45,108 @@ public class PlayerActivity extends GameActivity {
     private String flashVars = "";
     private TextView statusView;
     private final StringBuilder statusLines = new StringBuilder();
+    private int renderLevel = 0;
 
     @Override
     protected void onCreateSurfaceView() {
         super.onCreateSurfaceView();
-        // 固定渲染分辨率为 960x560（与官方舞台一致），由系统缩放到全屏。
-        // 避免按手机 3x 像素密度渲染 2600x1200 导致帧率暴跌。
-        if (mSurfaceView != null) {
-            mSurfaceView.getHolder().setFixedSize(960, 560);
+        applyRenderSize();
+    }
+
+    private void applyRenderSize() {
+        if (mSurfaceView == null) {
+            return;
         }
+        // 以 960x560 为基准，按清晰度档位放大渲染分辨率，由系统缩放到全屏。
+        int scale = renderLevel == 0 ? 1 : (renderLevel == 1 ? 3 : 4);
+        mSurfaceView.getHolder().setFixedSize(960 * scale, 560 * scale);
+    }
+
+    /**
+     * GameActivity 的 onKeyDown 会把返回键交给 native 并消费掉，导致 onBackPressed 不触发。
+     * 这里直接拦截返回键，弹出游戏菜单。
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                showGameMenu();
+            }
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override
     public void onBackPressed() {
+        showGameMenu();
+    }
+
+    private void showGameMenu() {
+        final String[] labels = {
+                "检查更新",
+                "清晰度：" + (renderLevel == 0 ? "流畅（1.0x）"
+                        : (renderLevel == 1 ? "清晰（1.5x）" : "高清（2.0x）")),
+                "清理内存并重新加载",
+                "重新登录",
+                "退出游戏"
+        };
         new AlertDialog.Builder(this)
-                .setTitle("退出游戏")
-                .setMessage("返回主界面？游戏进度可能不会保存。")
-                .setPositiveButton("退出游戏", (dialog, which) -> finishAffinity())
+                .setTitle("洛克王国经典版")
+                .setItems(labels, (dialog, which) -> {
+                    switch (which) {
+                        case 0:
+                            startActivity(new Intent(this, com.luokewangguo.h5landscape.MainActivity.class)
+                                    .putExtra("check_update", true));
+                            break;
+                        case 1:
+                            showRenderDialog();
+                            break;
+                        case 2:
+                            reloadGame();
+                            break;
+                        case 3:
+                            getSharedPreferences("roco_classic_bridge", MODE_PRIVATE)
+                                    .edit().remove("session_tokens_v1").apply();
+                            startActivity(new Intent(this, com.luokewangguo.h5landscape.MainActivity.class));
+                            finishAffinity();
+                            break;
+                        case 4:
+                            finishAffinity();
+                            break;
+                    }
+                })
                 .setNegativeButton("继续游戏", null)
                 .show();
+    }
+
+    private void showRenderDialog() {
+        final String[] options = {"流畅（1.0x）", "清晰（1.5x）", "高清（2.0x）"};
+        new AlertDialog.Builder(this)
+                .setTitle("清晰度")
+                .setSingleChoiceItems(options, renderLevel, (dialog, which) -> {
+                    renderLevel = which;
+                    applyRenderSize();
+                    dialog.dismiss();
+                })
+                .show();
+    }
+
+    private void reloadGame() {
+        Intent intent = getIntent();
+        if (intent == null) {
+            intent = new Intent(this, PlayerActivity.class);
+        }
+        finish();
+        startActivity(intent);
     }
 
     @Override
@@ -86,7 +170,7 @@ public class PlayerActivity extends GameActivity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         addContentView(overlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        statusView.postDelayed(() -> statusView.setVisibility(android.view.View.GONE), 8000);
+        statusView.postDelayed(() -> statusView.setVisibility(View.GONE), 8000);
     }
 
     @SuppressWarnings("unused")
@@ -99,7 +183,7 @@ public class PlayerActivity extends GameActivity {
             statusLines.append(status);
             if (statusView != null) {
                 statusView.setText(statusLines.toString());
-                statusView.setVisibility(android.view.View.VISIBLE);
+                statusView.setVisibility(View.VISIBLE);
             }
         });
     }
