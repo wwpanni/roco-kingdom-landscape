@@ -283,23 +283,6 @@
     }
   }
 
-  // 游戏里的加载窗口会用 ModalBlocker 挡住点击，并在每次被挡住时 trace 一条固定消息。
-  // 监听这个 trace，让原生层知道用户正在连点一个仍然存在的模态窗口，用来判断是否长时间卡在加载中。
-  function installGameTraceObserver(rp) {
-    try {
-      rp.traceObserver = function (message) {
-        if (!message || message.indexOf('[ModalBlocker]') < 0) {
-          return;
-        }
-        var bridge = window.RocoRuffleBridge;
-        if (bridge && typeof bridge.onBlockedTap === 'function') {
-          bridge.onBlockedTap();
-        }
-      };
-    } catch (ignored) {
-    }
-  }
-
   function startRuffle(cfg) {
     try {
       var tokens = cfg.tokens || {};
@@ -313,17 +296,7 @@
       setTimeout(function () { hideRuffleModal(player); }, 3500);
 
       var rp = player.ruffle();
-      try {
-        player.addEventListener('loadedmetadata', function () {
-          installGameTraceObserver(rp);
-        }, { once: true });
-      } catch (ignored) {
-      }
-      // traceObserver 在 Ruffle 实例创建前设置会被忽略，加载后再补设几次。
-      setTimeout(function () { installGameTraceObserver(rp); }, 1500);
-      setTimeout(function () { installGameTraceObserver(rp); }, 4000);
-      setTimeout(function () { installGameTraceObserver(rp); }, 8000);
-      var loadPromise = rp.load({
+      rp.load({
         url: 'https://res.17roco.qq.com/main.swf?' + Date.now(),
         parameters: {
           config: 'https://res.17roco.qq.com/Global.xml',
@@ -333,12 +306,6 @@
           pskey: tokens.pskey || ''
         }
       });
-      if (loadPromise && typeof loadPromise.then === 'function') {
-        loadPromise.then(function () {
-          installGameTraceObserver(rp);
-        }).catch(function () {
-        });
-      }
       fallback.style.display = 'none';
     } catch (error) {
       fail('启动游戏失败: ' + (error && error.message ? error.message : error));
