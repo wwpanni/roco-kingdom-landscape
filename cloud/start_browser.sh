@@ -1,7 +1,10 @@
 #!/bin/bash
 # 根据手机传来的令牌生成页面并启动/重启 Pale Moon
 set -euo pipefail
-TOKENS_JSON="${1:-{}}"
+TOKENS_JSON="${1:-}"
+if [ -z "$TOKENS_JSON" ]; then
+    TOKENS_JSON='{}'
+fi
 
 export DISPLAY=:99
 export HOME=/root
@@ -12,7 +15,23 @@ export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
 
 python3 - "$TOKENS_JSON" <<'PY'
 import html, json, sys, time, urllib.parse
-tokens = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
+raw = sys.argv[1].strip() if len(sys.argv) > 1 else "{}"
+tokens = {}
+try:
+    parsed = json.loads(raw)
+    if isinstance(parsed, dict):
+        tokens = parsed
+except json.JSONDecodeError:
+    # 兼容客户端偶尔在令牌后附带多余内容的情况：只取第一个 JSON 对象。
+    start = raw.find("{")
+    if start >= 0:
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(raw[start:])
+            if isinstance(parsed, dict):
+                tokens = parsed
+        except json.JSONDecodeError:
+            pass
+    print("Roco Cloud: invalid token payload, starting without tokens", file=sys.stderr)
 flashvars = {"config": "https://res.17roco.qq.com/Global.xml"}
 for key in ("angel_uin", "angel_key", "skey", "pskey"):
     flashvars[key] = str(tokens.get(key, ""))
