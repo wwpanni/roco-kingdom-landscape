@@ -157,6 +157,113 @@ index 074df2143..523622ace 100644
  }
  
  bitflags! {
+diff --git a/core/src/display_object/graphic.rs b/core/src/display_object/graphic.rs
+index 63694f877..0425bf0e2 100644
+--- a/core/src/display_object/graphic.rs
++++ b/core/src/display_object/graphic.rs
+@@ -258,6 +258,15 @@ impl<'gc> TDisplayObject<'gc> for Graphic<'gc> {
+             let scale_y = f32::abs(matrix.b + matrix.d);
+             let current_scale = ((scale_x * scale_x + scale_y * scale_y) / 2.0).sqrt();
+ 
++            // The movie's library may already have been released if this Graphic was
++            // extracted from unloaded content; skip drawing instead of panicking.
++            if context
++                .library
++                .library_for_movie(self.0.shared.get().movie)
++                .is_none()
++            {
++                return;
++            }
+             let handle = self.get_or_retessellate_handle(context, current_scale);
+ 
+             context.commands.render_shape(handle, transform)
+diff --git a/core/src/display_object/morph_shape.rs b/core/src/display_object/morph_shape.rs
+index 96fa2df9d..fe2e799b8 100644
+--- a/core/src/display_object/morph_shape.rs
++++ b/core/src/display_object/morph_shape.rs
+@@ -110,6 +110,15 @@ impl<'gc> TDisplayObject<'gc> for MorphShape<'gc> {
+     }
+ 
+     fn render_self(self, context: &mut RenderContext<'_, 'gc>) {
++        if context
++            .library
++            .library_for_movie(self.movie())
++            .is_none()
++        {
++            // The movie's library may already have been released if this shape was
++            // extracted from unloaded content; skip drawing instead of panicking.
++            return;
++        }
+         let ratio = self.ratio();
+         let shared = self.0.shared.get();
+         let shape_handle = shared.get_shape(context, ratio);
+diff --git a/core/src/display_object/movie_clip.rs b/core/src/display_object/movie_clip.rs
+index 67217c985..e801e8a34 100644
+--- a/core/src/display_object/movie_clip.rs
++++ b/core/src/display_object/movie_clip.rs
+@@ -2484,36 +2484,36 @@ impl<'gc> MovieClip<'gc> {
+ 
+                 if is_fresh_frame && let Some(callable) = self.frame_script(frame_id) {
+                     let callable = Avm2Value::from(callable);
++                    let movie = self.movie();
+ 
+-                    self.set_last_queued_script_frame(Some(frame_id));
+-                    self.set_has_pending_script(false);
+-                    self.0
+-                        .set_flag(MovieClipFlags::EXECUTING_AVM2_FRAME_SCRIPT, true);
++                    if let Some(library) = context.library.library_for_movie(movie) {
++                        self.set_last_queued_script_frame(Some(frame_id));
++                        self.set_has_pending_script(false);
++                        self.0
++                            .set_flag(MovieClipFlags::EXECUTING_AVM2_FRAME_SCRIPT, true);
+ 
+-                    let movie = self.movie();
+-                    let domain = context
+-                        .library
+-                        .library_for_movie(movie)
+-                        .unwrap()
+-                        .avm2_domain();
+-
+-                    let mut activation = Avm2Activation::from_domain(context, domain);
+-
+-                    if let Err(e) = callable.call(
+-                        &mut activation,
+-                        avm2_object.into(),
+-                        Avm2FunctionArgs::empty(),
+-                    ) {
+-                        Avm2::uncaught_error(
++                        let domain = library.avm2_domain();
++
++                        let mut activation = Avm2Activation::from_domain(context, domain);
++
++                        if let Err(e) = callable.call(
+                             &mut activation,
+-                            Some(self.into()),
+-                            e,
+-                            "Error running AVM2 frame script",
+-                        );
+-                    }
++                            avm2_object.into(),
++                            Avm2FunctionArgs::empty(),
++                        ) {
++                            Avm2::uncaught_error(
++                                &mut activation,
++                                Some(self.into()),
++                                e,
++                                "Error running AVM2 frame script",
++                            );
++                        }
+ 
+-                    self.0
+-                        .set_flag(MovieClipFlags::EXECUTING_AVM2_FRAME_SCRIPT, false);
++                        self.0
++                            .set_flag(MovieClipFlags::EXECUTING_AVM2_FRAME_SCRIPT, false);
++                    } else {
++                        self.set_has_pending_script(false);
++                    }
+                 }
+             }
+         }
 diff --git a/core/src/display_object/text.rs b/core/src/display_object/text.rs
 index df4659d24..523822ca5 100644
 --- a/core/src/display_object/text.rs

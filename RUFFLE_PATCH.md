@@ -25,7 +25,7 @@
 - `Avm2` 新增 `unregister_broadcast_listeners_of_movie()`，移除已卸载影片的广播事件监听。
 - AVM2 `Loader.unload()` 和 `Loader.unloadAndStop()` 不再立即删除符号库，而是记录内容根节点的弱引用；
   等该内容真正不可达后，再在后续帧释放符号库，避免游戏把 `Loader.content` 保留下来继续显示时文字/动画失去字体或符号。
-  同时给 TextField 的字体查找加上缺失保护，避免渲染时 panic。
+  同时给 TextField 字体查找、Graphic/MorphShape 渲染以及 MovieClip 帧脚本域查找加上缺失保护，避免极端情况下因库已被释放而 panic。
 - 卸载较大的 SWF（压缩后 ≥ 256KB）或累计释放量达到 4MB 时，请求在下一帧执行完整 GC；
   避免小图片/宠物预览频繁卸载时每张图都触发一次 GC，同时防止资源无限累积。
 
@@ -44,9 +44,9 @@
 
 另外测试了“卸载 Loader 后把 `loader.content` 保留并继续显示”的路径（模拟游戏
 `LocalFileQueueLoader` 的用法），修补版会保留符号库直到该内容不可达，避免这一路径触发
-TextField 渲染 panic。
+TextField/Graphic 渲染 panic。
 
-注意：此修复会在 `Loader.unload()` 后放弃该影片的符号库；已经在内存中的对象仍可使用，
+注意：此修复在确认卸载后的内容已不可达后会放弃该影片的符号库；已经在内存中的对象仍可使用，
 但之后若仍尝试从同一个已卸载影片实例化新的符号，行为会与 Flash Player 略有不同。
 本项目仓库/宠物等资源在卸载后不会继续实例化，按实际测试正常；如果后续适应新版本发现异常，
 需重新评估释放时机。
