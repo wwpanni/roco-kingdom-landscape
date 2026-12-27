@@ -59,6 +59,7 @@ public class PlayerActivity extends GameActivity {
     private final StringBuilder statusLines = new StringBuilder();
     private Dialog menuDialog;
     private int renderLevel = 0;
+    private boolean fitDisplay = false;
 
     @Override
     protected void onCreateSurfaceView() {
@@ -72,7 +73,15 @@ public class PlayerActivity extends GameActivity {
         }
         // 以 960x560 为基准，按清晰度档位放大渲染分辨率，由系统缩放到全屏。
         int scale = renderLevel == 0 ? 1 : (renderLevel == 1 ? 3 : 4);
-        mSurfaceView.getHolder().setFixedSize(960 * scale, 560 * scale);
+        int height = 560 * scale;
+        int width = 960 * scale;
+        if (fitDisplay) {
+            DisplayMetrics metrics = getResources().getDisplayMetrics();
+            float screenAspect = Math.max(metrics.widthPixels, metrics.heightPixels)
+                    / (float) Math.min(metrics.widthPixels, metrics.heightPixels);
+            width = (int) (height * screenAspect);
+        }
+        mSurfaceView.getHolder().setFixedSize(width, height);
     }
 
     /** GameActivity 的 onKeyDown 会消费返回键，必须在这里拦截。 */
@@ -149,6 +158,9 @@ public class PlayerActivity extends GameActivity {
 
         addMenuRow(primary, getString(R.string.menu_render_title), renderLabel(), false,
                 this::showRenderDialog);
+        addMenuRow(primary, getString(R.string.menu_display_title),
+                getString(fitDisplay ? R.string.display_fit : R.string.display_stretch), false,
+                this::showDisplayDialog);
 
         addMenuRow(secondary, getString(R.string.menu_reload_ruffle), null, false, () -> {
             dismissMenu();
@@ -226,30 +238,66 @@ public class PlayerActivity extends GameActivity {
         for (int i = 0; i < sources.length; i++) {
             labels[i] = getString(sources[i].labelResId);
         }
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.menu_update_source_title)
-                .setSingleChoiceItems(labels, new UpdateManager(getApplication()).getPreferredSource().ordinal(),
-                        (dialog, which) -> {
-                            new UpdateManager(getApplication()).setPreferredSource(sources[which]);
-                            dialog.dismiss();
-                            dismissMenu();
-                            showGameMenu();
-                        })
-                .show();
+        final int[] current = {new UpdateManager(getApplication()).getPreferredSource().ordinal()};
+        showStyledChoice(getString(R.string.menu_update_source_title), labels, current[0], which -> {
+            new UpdateManager(getApplication()).setPreferredSource(sources[which]);
+            showGameMenu();
+        });
     }
 
     private void showRenderDialog() {
         final String[] options = {"流畅（1.0x）", "清晰（1.5x）", "高清（2.0x）"};
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.menu_render_title)
-                .setSingleChoiceItems(options, renderLevel, (dialog, which) -> {
-                    renderLevel = which;
-                    applyRenderSize();
-                    dialog.dismiss();
-                    dismissMenu();
-                    showGameMenu();
-                })
-                .show();
+        showStyledChoice(getString(R.string.menu_render_title), options, renderLevel, which -> {
+            renderLevel = which;
+            applyRenderSize();
+            showGameMenu();
+        });
+    }
+
+    private void showDisplayDialog() {
+        final String[] options = {
+                getString(R.string.display_stretch), getString(R.string.display_fit)
+        };
+        showStyledChoice(getString(R.string.menu_display_title), options, fitDisplay ? 1 : 0, which -> {
+            fitDisplay = which == 1;
+            applyRenderSize();
+            showGameMenu();
+        });
+    }
+
+    private interface ChoiceListener {
+        void onSelect(int index);
+    }
+
+    private void showStyledChoice(String title, String[] options, int selected, ChoiceListener listener) {
+        dismissMenu();
+        View content = getLayoutInflater().inflate(R.layout.dialog_game_menu, null);
+        Dialog dialog = new Dialog(this, R.style.Theme_RocoLandscape_GameMenu);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(content);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.setOnDismissListener(d -> {
+            if (menuDialog == d) {
+                menuDialog = null;
+            }
+        });
+        ((TextView) content.findViewById(R.id.game_menu_title)).setText(title);
+        content.findViewById(R.id.game_menu_version).setVisibility(View.GONE);
+        ((TextView) content.findViewById(R.id.game_menu_subtitle))
+                .setText(R.string.choice_render_subtitle);
+        content.findViewById(R.id.game_menu_close).setOnClickListener(v -> dialog.dismiss());
+        LinearLayout primary = content.findViewById(R.id.game_menu_primary_rows);
+        content.findViewById(R.id.game_menu_secondary_column).setVisibility(View.GONE);
+        for (int i = 0; i < options.length; i++) {
+            final int index = i;
+            String value = i == selected ? "✓" : "";
+            addMenuRow(primary, options[i], value, false, () -> {
+                dialog.dismiss();
+                listener.onSelect(index);
+            });
+        }
+        menuDialog = dialog;
+        showStyledDialog(dialog, content);
     }
 
     private void reloadGame() {
