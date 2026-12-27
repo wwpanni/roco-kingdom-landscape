@@ -10,6 +10,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.LinkedHashMap;
@@ -367,5 +368,9 @@ final class BridgeState {
             Log.w(TAG, "Unable to read bundled asset: " + path, exception);
             return null;
         }
+    }
+
+    File assetCacheDirectory() {
+        return new File(appContext.getCacheDir(), "roco-assets");
     }
 }
