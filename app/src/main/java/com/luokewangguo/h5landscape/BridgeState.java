@@ -257,10 +257,10 @@ final class BridgeState {
         return DISPLAY_FIT.equals(getDisplayMode());
     }
 
-    void toggleDisplayMode() {
-        String next = isFitDisplayMode() ? DISPLAY_STRETCH : DISPLAY_FIT;
+    void setFitDisplayMode(boolean fit) {
         synchronized (lock) {
-            preferences.edit().putString(KEY_DISPLAY_MODE, next).apply();
+            preferences.edit().putString(KEY_DISPLAY_MODE,
+                    fit ? DISPLAY_FIT : DISPLAY_STRETCH).apply();
         }
     }
 
@@ -271,12 +271,10 @@ final class BridgeState {
         }
     }
 
-    void toggleRenderMode() {
+    void setPerformanceRenderMode(boolean performance) {
         synchronized (lock) {
-            String current = preferences.getString(KEY_RENDER_MODE, RENDER_BALANCED);
-            String next = RENDER_PERFORMANCE.equals(current)
-                    ? RENDER_BALANCED : RENDER_PERFORMANCE;
-            preferences.edit().putString(KEY_RENDER_MODE, next).apply();
+            preferences.edit().putString(KEY_RENDER_MODE,
+                    performance ? RENDER_PERFORMANCE : RENDER_BALANCED).apply();
         }
     }
 

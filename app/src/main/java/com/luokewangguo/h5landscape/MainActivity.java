@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
     private boolean pendingLearnReload;
 
     private Dialog menuDialog;
+    private Dialog choiceDialog;
     private AlertDialog errorDialog;
     private final Set<String> loggedExternalHosts = new HashSet<>();
 
@@ -868,8 +869,8 @@ public class MainActivity extends Activity {
     private static final int ACTION_RELOAD_RUFFLE = 3;
     private static final int ACTION_RELOAD_LOGIN = 4;
     private static final int ACTION_RELOGIN = 5;
-    private static final int ACTION_TOGGLE_DISPLAY = 6;
-    private static final int ACTION_TOGGLE_RENDER = 7;
+    private static final int ACTION_CHOOSE_DISPLAY = 6;
+    private static final int ACTION_CHOOSE_RENDER = 7;
     private static final int ACTION_EXIT = 8;
 
     private void showMenu() {
@@ -877,6 +878,7 @@ public class MainActivity extends Activity {
             return;
         }
         dismissMenuDialog();
+        dismissChoiceDialog();
 
         View content = getLayoutInflater().inflate(R.layout.dialog_game_menu, null);
         Dialog dialog = new Dialog(this, R.style.Theme_RocoLandscape_GameMenu);
@@ -916,11 +918,11 @@ public class MainActivity extends Activity {
             addMenuAction(primaryRows, getString(R.string.menu_display_title),
                     getString(state.isFitDisplayMode()
                             ? R.string.display_fit : R.string.display_stretch),
-                    ACTION_TOGGLE_DISPLAY, false);
+                    ACTION_CHOOSE_DISPLAY, false);
             addMenuAction(primaryRows, getString(R.string.menu_render_title),
                     getString(state.isPerformanceRenderMode()
                             ? R.string.render_performance : R.string.render_balanced),
-                    ACTION_TOGGLE_RENDER, false);
+                    ACTION_CHOOSE_RENDER, false);
             addMenuAction(secondaryRows, getString(R.string.menu_reload_ruffle), null,
                     ACTION_RELOAD_RUFFLE, false);
         } else {
@@ -932,26 +934,31 @@ public class MainActivity extends Activity {
         addMenuAction(secondaryRows, getString(R.string.menu_exit), null,
                 ACTION_EXIT, true);
 
+        menuDialog = dialog;
+        showStyledDialog(dialog, content, 720);
+    }
+
+    private void showStyledDialog(Dialog dialog, View content, int maxWidthDp) {
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(0.68f);
         }
-        menuDialog = dialog;
         dialog.show();
-
-        if (window != null) {
-            applyImmersiveMode(window);
-            DisplayMetrics metrics = getResources().getDisplayMetrics();
-            int width = Math.min((int) (metrics.widthPixels * 0.9f), dp(720));
-            int maxHeight = (int) (metrics.heightPixels * 0.86f);
-            content.measure(
-                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            int height = Math.min(content.getMeasuredHeight(), maxHeight);
-            window.setLayout(width, height);
+        window = dialog.getWindow();
+        if (window == null) {
+            return;
         }
+        applyImmersiveMode(window);
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        int width = Math.min((int) (metrics.widthPixels * 0.9f), dp(maxWidthDp));
+        int maxHeight = (int) (metrics.heightPixels * 0.86f);
+        content.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int height = Math.min(content.getMeasuredHeight(), maxHeight);
+        window.setLayout(width, height);
     }
 
     private void addMenuAction(LinearLayout container, String title, String value,
@@ -967,13 +974,12 @@ public class MainActivity extends Activity {
         if (value != null && !value.isEmpty()) {
             valueView.setText(value);
             valueView.setVisibility(View.VISIBLE);
-            chevronView.setVisibility(View.GONE);
         } else {
             valueView.setVisibility(View.GONE);
-            chevronView.setVisibility(View.VISIBLE);
-            if (danger) {
-                chevronView.setTextColor(getColor(R.color.menu_danger));
-            }
+        }
+        chevronView.setVisibility(View.VISIBLE);
+        if (danger) {
+            chevronView.setTextColor(getColor(R.color.menu_danger));
         }
         row.setContentDescription(value != null && !value.isEmpty()
                 ? title + "，" + value
@@ -1008,23 +1014,11 @@ public class MainActivity extends Activity {
             case ACTION_RELOGIN:
                 showLogin();
                 break;
-            case ACTION_TOGGLE_DISPLAY:
-                state.toggleDisplayMode();
-                autoReloadCount = 0;
-                Toast.makeText(this, getString(R.string.display_switched,
-                        getString(state.isFitDisplayMode()
-                                ? R.string.display_fit : R.string.display_stretch)),
-                        Toast.LENGTH_SHORT).show();
-                recreateRuffleWebView();
+            case ACTION_CHOOSE_DISPLAY:
+                showDisplayModeDialog();
                 break;
-            case ACTION_TOGGLE_RENDER:
-                state.toggleRenderMode();
-                autoReloadCount = 0;
-                Toast.makeText(this, getString(R.string.render_switched,
-                        getString(state.isPerformanceRenderMode()
-                                ? R.string.render_performance : R.string.render_balanced)),
-                        Toast.LENGTH_SHORT).show();
-                recreateRuffleWebView();
+            case ACTION_CHOOSE_RENDER:
+                showRenderModeDialog();
                 break;
             case ACTION_EXIT:
                 finish();
@@ -1032,6 +1026,133 @@ public class MainActivity extends Activity {
             default:
                 break;
         }
+    }
+
+    private interface ChoiceCallback {
+        void onSelected(int index);
+    }
+
+    private void showDisplayModeDialog() {
+        boolean fit = state.isFitDisplayMode();
+        showChoiceDialog(
+                getString(R.string.menu_display_title),
+                getString(R.string.choice_display_subtitle),
+                new String[]{
+                        getString(R.string.display_stretch),
+                        getString(R.string.display_fit)
+                },
+                new String[]{
+                        getString(R.string.choice_display_stretch_desc),
+                        getString(R.string.choice_display_fit_desc)
+                },
+                fit ? 1 : 0,
+                index -> {
+                    boolean nextFit = index == 1;
+                    if (nextFit == state.isFitDisplayMode()) {
+                        return;
+                    }
+                    state.setFitDisplayMode(nextFit);
+                    autoReloadCount = 0;
+                    Toast.makeText(this,
+                            getString(R.string.display_switched,
+                                    getString(nextFit
+                                            ? R.string.display_fit : R.string.display_stretch)),
+                            Toast.LENGTH_SHORT).show();
+                    recreateRuffleWebView();
+                });
+    }
+
+    private void showRenderModeDialog() {
+        boolean performance = state.isPerformanceRenderMode();
+        showChoiceDialog(
+                getString(R.string.menu_render_title),
+                getString(R.string.choice_render_subtitle),
+                new String[]{
+                        getString(R.string.render_balanced),
+                        getString(R.string.render_performance)
+                },
+                new String[]{
+                        getString(R.string.choice_render_balanced_desc),
+                        getString(R.string.choice_render_performance_desc)
+                },
+                performance ? 1 : 0,
+                index -> {
+                    boolean nextPerformance = index == 1;
+                    if (nextPerformance == state.isPerformanceRenderMode()) {
+                        return;
+                    }
+                    state.setPerformanceRenderMode(nextPerformance);
+                    autoReloadCount = 0;
+                    Toast.makeText(this,
+                            getString(R.string.render_switched,
+                                    getString(nextPerformance
+                                            ? R.string.render_performance : R.string.render_balanced)),
+                            Toast.LENGTH_SHORT).show();
+                    recreateRuffleWebView();
+                });
+    }
+
+    private void showChoiceDialog(String title, String subtitle, String[] optionTitles,
+                                  String[] optionDescriptions, int checkedIndex,
+                                  ChoiceCallback callback) {
+        dismissMenuDialog();
+        dismissChoiceDialog();
+        View content = getLayoutInflater().inflate(R.layout.dialog_game_menu_choice, null);
+        Dialog dialog = new Dialog(this, R.style.Theme_RocoLandscape_GameMenu);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(content);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.setOnDismissListener(d -> {
+            if (choiceDialog == d) {
+                choiceDialog = null;
+            }
+        });
+
+        TextView titleView = content.findViewById(R.id.game_menu_choice_dialog_title);
+        titleView.setText(title);
+        TextView subtitleView = content.findViewById(R.id.game_menu_choice_dialog_subtitle);
+        subtitleView.setText(subtitle);
+        content.findViewById(R.id.game_menu_choice_close)
+                .setOnClickListener(v -> dialog.dismiss());
+
+        LinearLayout options = content.findViewById(R.id.game_menu_choice_options);
+        for (int i = 0; i < optionTitles.length; i++) {
+            View row = getLayoutInflater().inflate(
+                    R.layout.item_game_menu_choice, options, false);
+            TextView optionTitle = row.findViewById(R.id.game_menu_choice_title);
+            TextView optionDescription = row.findViewById(R.id.game_menu_choice_description);
+            View radio = row.findViewById(R.id.game_menu_choice_radio);
+            optionTitle.setText(optionTitles[i]);
+            String description = i < optionDescriptions.length ? optionDescriptions[i] : null;
+            if (description != null && !description.isEmpty()) {
+                optionDescription.setText(description);
+                optionDescription.setVisibility(View.VISIBLE);
+            } else {
+                optionDescription.setVisibility(View.GONE);
+            }
+            boolean selected = i == checkedIndex;
+            row.setBackgroundResource(selected
+                    ? R.drawable.bg_game_menu_choice_selected
+                    : R.drawable.bg_game_menu_action);
+            radio.setBackgroundResource(selected
+                    ? R.drawable.ic_game_menu_radio_on
+                    : R.drawable.ic_game_menu_radio_off);
+            row.setContentDescription(optionTitles[i]
+                    + (description != null && !description.isEmpty() ? "，" + description : "")
+                    + (selected ? "，当前选中" : ""));
+            final int optionIndex = i;
+            row.setOnClickListener(v -> {
+                dismissChoiceDialog();
+                callback.onSelected(optionIndex);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.bottomMargin = dp(8);
+            options.addView(row, params);
+        }
+
+        choiceDialog = dialog;
+        showStyledDialog(dialog, content, 620);
     }
 
     private void showErrorDialog(String title, String message, Runnable retry) {
@@ -1061,6 +1182,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void dismissChoiceDialog() {
+        Dialog dialog = choiceDialog;
+        choiceDialog = null;
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
     private void dismissErrorDialog() {
         AlertDialog dialog = errorDialog;
         errorDialog = null;
@@ -1071,6 +1200,7 @@ public class MainActivity extends Activity {
 
     private void dismissDialogs() {
         dismissMenuDialog();
+        dismissChoiceDialog();
         dismissErrorDialog();
     }
 
@@ -1357,28 +1487,46 @@ public class MainActivity extends Activity {
         final UpdateSource[] options = {
                 UpdateSource.AUTO, UpdateSource.GITHUB, UpdateSource.MIRROR
         };
-        String[] labels = new String[options.length];
+        String[] titles = new String[options.length];
+        String[] descriptions = new String[options.length];
         int checked = 0;
         UpdateSource preferred = updateManager.getPreferredSource();
         for (int i = 0; i < options.length; i++) {
-            labels[i] = getString(options[i].labelResId);
+            titles[i] = getString(options[i].labelResId);
+            descriptions[i] = getString(updateSourceDescriptionResId(options[i]));
             if (options[i] == preferred) {
                 checked = i;
             }
         }
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.update_source_title)
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    UpdateSource selected = options[which];
+        showChoiceDialog(
+                getString(R.string.update_source_title),
+                getString(R.string.choice_update_source_subtitle),
+                titles,
+                descriptions,
+                checked,
+                index -> {
+                    UpdateSource selected = options[index];
+                    if (selected == updateManager.getPreferredSource()) {
+                        return;
+                    }
                     updateManager.setPreferredSource(selected);
-                    dialog.dismiss();
-                    Toast.makeText(MainActivity.this,
+                    Toast.makeText(this,
                             getString(R.string.update_source_saved,
                                     getString(selected.labelResId)),
                             Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+                });
+    }
+
+    private static int updateSourceDescriptionResId(UpdateSource source) {
+        switch (source) {
+            case GITHUB:
+                return R.string.choice_update_source_github_desc;
+            case MIRROR:
+                return R.string.choice_update_source_mirror_desc;
+            case AUTO:
+            default:
+                return R.string.choice_update_source_auto_desc;
+        }
     }
 
     private void dismissUpdateDialogs() {
