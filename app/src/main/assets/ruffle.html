@@ -136,12 +136,35 @@
     }
   }
 
+  // 触屏抬起时浏览器一定会给 pointer 发 pointerleave。Ruffle 会把它当作鼠标
+  // 离开舞台并派发 Flash 的 MOUSE_OUT，于是“悬停才显示”的按钮（比如消息盒子
+  // 卡片里的 GO）会在松手瞬间消失。这里只拦掉触屏/触控笔发往 Ruffle 画布的
+  // pointerleave，让最后一次触摸位置保持悬停，下一次点击就能正常点 GO。
+  function keepTouchHoverAfterTap(player) {
+    try {
+      var shadow = player.shadowRoot;
+      if (!shadow) {
+        return;
+      }
+      shadow.addEventListener('pointerleave', function (event) {
+        var pointerType = event.pointerType;
+        var target = event.target;
+        if ((pointerType === 'touch' || pointerType === 'pen')
+            && target && target.tagName === 'CANVAS') {
+          event.stopImmediatePropagation();
+        }
+      }, true);
+    } catch (ignored) {
+    }
+  }
+
   function startRuffle(cfg) {
     try {
       var tokens = cfg.tokens || {};
       var ruffle = window.RufflePlayer.newest();
       var player = ruffle.createPlayer();
       document.getElementById('container').appendChild(player);
+      keepTouchHoverAfterTap(player);
       hideRuffleModal(player);
       setTimeout(function () { hideRuffleModal(player); }, 1200);
       setTimeout(function () { hideRuffleModal(player); }, 3500);
