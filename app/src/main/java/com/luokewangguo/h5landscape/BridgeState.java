@@ -136,6 +136,18 @@ final class BridgeState {
         }
     }
 
+    String buildFlashVars() {
+        synchronized (lock) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("config=").append(Uri.encode("https://res.17roco.qq.com/Global.xml"));
+            String[] keys = {"angel_uin", "angel_key", "skey", "pskey"};
+            for (String key : keys) {
+                sb.append('&').append(key).append('=').append(Uri.encode(tokens.optString(key, "")));
+            }
+            return sb.toString();
+        }
+    }
+
     private boolean hasTokensLocked() {
         return !tokens.optString("angel_uin", "").isEmpty()
                 && !tokens.optString("angel_key", "").isEmpty();

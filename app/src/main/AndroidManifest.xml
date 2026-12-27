@@ -40,6 +40,15 @@
             android:authorities="${applicationId}.updatefiles"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- Android 原生 Ruffle 播放器：由登录完成后启动，加载 libruffle_android.so -->
+        <activity
+            android:name="rs.ruffle.PlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape">
+            <meta-data android:name="android.app.lib_name" android:value="ruffle_android" />
+        </activity>
     </application>
 
 </manifest>

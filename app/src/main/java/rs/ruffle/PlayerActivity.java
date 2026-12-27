@@ -1,0 +1,110 @@
+package rs.ruffle;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.SurfaceView;
+
+import com.google.androidgamesdk.GameActivity;
+
+/**
+ * Android 原生 Ruffle 播放器 Activity。
+ * 类名与包名保持 rs.ruffle.PlayerActivity，以直接匹配 libruffle_android.so 的 JNI 符号。
+ */
+public class PlayerActivity extends GameActivity {
+    static {
+        System.loadLibrary("ruffle_android");
+    }
+
+    public interface CrashCallback {
+        void onCrash(String message);
+    }
+
+    private static native void nativeInit(CrashCallback callback);
+
+    private native void keydown(String keyTag);
+    private native void keyup(String keyTag);
+    private native void requestContextMenu();
+    private native void runContextMenuCallback(int index);
+    private native void clearContextMenu();
+
+    @SuppressWarnings("unused")
+    private long eventLoopHandle;
+
+    private int[] loc = new int[2];
+
+    private String flashVars = "";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        Intent intent = getIntent();
+        if (intent != null) {
+            flashVars = intent.getStringExtra("flash_vars");
+            if (flashVars == null) {
+                flashVars = "";
+            }
+        }
+        nativeInit(message -> Log.e("RocoRuffle", "Ruffle panic: " + message));
+        super.onCreate(savedInstanceState);
+    }
+
+    @SuppressWarnings("unused")
+    private int getSurfaceWidth() {
+        return mSurfaceView != null ? mSurfaceView.getWidth() : 0;
+    }
+
+    @SuppressWarnings("unused")
+    private int getSurfaceHeight() {
+        return mSurfaceView != null ? mSurfaceView.getHeight() : 0;
+    }
+
+    @SuppressWarnings("unused")
+    private int[] getLocInWindow() {
+        if (mSurfaceView != null) {
+            mSurfaceView.getLocationInWindow(loc);
+        }
+        return loc;
+    }
+
+    @SuppressWarnings("unused")
+    private String getSwfUri() {
+        Intent intent = getIntent();
+        String uri = intent != null ? intent.getStringExtra("swf_uri") : null;
+        return uri != null && !uri.isEmpty()
+                ? uri : "https://res.17roco.qq.com/main.swf?" + System.currentTimeMillis();
+    }
+
+    @SuppressWarnings("unused")
+    private byte[] getSwfBytes() {
+        return null;
+    }
+
+    @SuppressWarnings("unused")
+    private String getTraceOutput() {
+        return null;
+    }
+
+    @SuppressWarnings("unused")
+    private String getAndroidDataStorageDir() {
+        return getApplicationInfo().dataDir;
+    }
+
+    @SuppressWarnings("unused")
+    private String getFlashVars() {
+        return flashVars;
+    }
+
+    @SuppressWarnings("unused")
+    private String getCookie(String name) {
+        Intent intent = getIntent();
+        if (intent == null) {
+            return null;
+        }
+        return intent.getStringExtra("cookie_" + name);
+    }
+
+    @SuppressWarnings("unused")
+    private void showContextMenu(String[] items) {
+        Log.d("RocoRuffle", "context menu items=" + items.length);
+    }
+}
