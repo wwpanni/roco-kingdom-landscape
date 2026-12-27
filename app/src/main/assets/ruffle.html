@@ -46,19 +46,6 @@
   window.reflashHTML = function () {};
   window.startPay = function () { return null; };
   window.AddFav = function () {};
-
-  // 部分 Android WebView 的 navigator.language 是 zh_CN 这种下划线写法，
-  // 会让 Ruffle 的 Intl.Locale 解析抛 RangeError；这里统一成 BCP 47 写法。
-  try {
-    var lang = navigator.language;
-    if (lang && lang.indexOf('_') >= 0) {
-      Object.defineProperty(navigator, 'language', {
-        configurable: true,
-        get: function () { return lang.replace(/_/g, '-'); }
-      });
-    }
-  } catch (ignored) {
-  }
 })();
 </script>
 <script>
@@ -308,8 +295,7 @@
       setTimeout(function () { hideRuffleModal(player); }, 1200);
       setTimeout(function () { hideRuffleModal(player); }, 3500);
 
-      // Ruffle 的 GC 修复分支仍是旧版 JS API（player.load），新版则是 player.ruffle().load。
-      var rp = typeof player.ruffle === "function" ? player.ruffle() : player;
+      var rp = player.ruffle();
       rp.load({
         url: 'https://res.17roco.qq.com/main.swf?' + Date.now(),
         parameters: {
