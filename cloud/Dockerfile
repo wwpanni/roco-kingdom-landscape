@@ -1,3 +1,6 @@
+# 从 curl 镜像复制静态 curl，免去 apt 安装
+FROM curlimages/curl:8.11.1 AS curltool
+
 # 预装 Xvfb / ffmpeg / X11 / GTK / Python 的 GUI 基础镜像，避免 apt 源问题
 FROM jlesage/baseimage-gui:ubuntu-22.04-v4
 
@@ -7,6 +10,7 @@ ENV PALE_MOON_VERSION=35.1.1
 ENV FLASH_VERSION=32.0.0.465
 
 # 基础镜像已自带 Xvfb / ffmpeg / xdotool / python3 / curl / ca-certificates，无需 apt
+COPY --from=curltool /usr/local/bin/curl /usr/local/bin/curl
 
 # Pale Moon（支持 NPAPI 的浏览器）+ 去时间炸弹的 Flash Player 32 NPAPI
 RUN set -eux; \
