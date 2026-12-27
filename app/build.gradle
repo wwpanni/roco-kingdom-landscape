@@ -3,7 +3,7 @@ plugins {
 }
 
 // 本地默认值；GitHub Actions 通过 -PversionCodeOverride / -PversionNameOverride 注入版本。
-def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '100005').toString().toInteger()
+def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '1000000005').toString().toInteger()
 def resolvedVersionName = (project.findProperty('versionNameOverride') ?: '1.1.5').toString()
 
 android {

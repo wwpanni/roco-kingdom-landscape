@@ -43,7 +43,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           fi
-          VERSION_CODE=$((100000 + ${{ github.run_number }}))
+          VERSION_CODE=$((1000000000 + ${{ github.run_number }}))
           echo "APP_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "Version: v${VERSION_NAME} (versionCode ${VERSION_CODE})"
