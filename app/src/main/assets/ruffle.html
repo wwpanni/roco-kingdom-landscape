@@ -104,6 +104,9 @@
         forceAlign: true,
         forceScale: true,
         scale: fitMode ? 'showAll' : 'exactFit',
+        // 战斗技能名等动态文字使用设备字体“宋体”，Ruffle 默认内嵌的设备字体
+        // 没有中文字形；改用浏览器 Canvas 字体渲染，让系统字体补全中文。
+        deviceFontRenderer: typeof OffscreenCanvas !== 'undefined' ? 'canvas' : 'embedded',
         socketProxy: cfg.socketProxies || []
       };
       var script = document.createElement('script');
