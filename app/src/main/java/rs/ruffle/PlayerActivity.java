@@ -1,17 +1,29 @@
 package rs.ruffle;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.google.androidgamesdk.GameActivity;
+
+import com.luokewangguo.h5landscape.R;
+import com.luokewangguo.h5landscape.UpdateManager;
+import com.luokewangguo.h5landscape.UpdateSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -45,6 +57,7 @@ public class PlayerActivity extends GameActivity {
     private String flashVars = "";
     private TextView statusView;
     private final StringBuilder statusLines = new StringBuilder();
+    private Dialog menuDialog;
     private int renderLevel = 0;
 
     @Override
@@ -62,10 +75,7 @@ public class PlayerActivity extends GameActivity {
         mSurfaceView.getHolder().setFixedSize(960 * scale, 560 * scale);
     }
 
-    /**
-     * GameActivity 的 onKeyDown 会把返回键交给 native 并消费掉，导致 onBackPressed 不触发。
-     * 这里直接拦截返回键，弹出游戏菜单。
-     */
+    /** GameActivity 的 onKeyDown 会消费返回键，必须在这里拦截。 */
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
@@ -90,52 +100,154 @@ public class PlayerActivity extends GameActivity {
         showGameMenu();
     }
 
+    private void dismissMenu() {
+        if (menuDialog != null) {
+            menuDialog.dismiss();
+            menuDialog = null;
+        }
+    }
+
     private void showGameMenu() {
-        final String[] labels = {
-                "检查更新",
-                "清晰度：" + (renderLevel == 0 ? "流畅（1.0x）"
-                        : (renderLevel == 1 ? "清晰（1.5x）" : "高清（2.0x）")),
-                "清理内存并重新加载",
-                "重新登录",
-                "退出游戏"
-        };
+        if (menuDialog != null && menuDialog.isShowing()) {
+            return;
+        }
+        View content = getLayoutInflater().inflate(R.layout.dialog_game_menu, null);
+        Dialog dialog = new Dialog(this, R.style.Theme_RocoLandscape_GameMenu);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(content);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.setOnDismissListener(d -> {
+            if (menuDialog == d) {
+                menuDialog = null;
+            }
+        });
+
+        TextView versionView = content.findViewById(R.id.game_menu_version);
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            versionView.setText(getString(R.string.menu_version_badge, version));
+        } catch (Exception ignored) {
+        }
+        content.findViewById(R.id.game_menu_close).setOnClickListener(v -> dialog.dismiss());
+        ((TextView) content.findViewById(R.id.game_menu_primary_header))
+                .setText(R.string.menu_section_update_display);
+        ((TextView) content.findViewById(R.id.game_menu_note))
+                .setText(R.string.menu_live_apply_note);
+
+        LinearLayout primary = content.findViewById(R.id.game_menu_primary_rows);
+        LinearLayout secondary = content.findViewById(R.id.game_menu_secondary_rows);
+
+        addMenuRow(primary, getString(R.string.menu_check_update), null, false, () -> {
+            dismissMenu();
+            startActivity(new Intent(this, com.luokewangguo.h5landscape.MainActivity.class)
+                    .putExtra("check_update", true));
+        });
+
+        String sourceLabel = getString(new UpdateManager(getApplication()).getPreferredSource().labelResId);
+        addMenuRow(primary, getString(R.string.menu_update_source_title), sourceLabel, false,
+                this::showUpdateSourceDialog);
+
+        addMenuRow(primary, getString(R.string.menu_render_title), renderLabel(), false,
+                this::showRenderDialog);
+
+        addMenuRow(secondary, getString(R.string.menu_reload_ruffle), null, false, () -> {
+            dismissMenu();
+            reloadGame();
+        });
+        addMenuRow(secondary, getString(R.string.menu_relogin), null, false, () -> {
+            dismissMenu();
+            getSharedPreferences("roco_classic_bridge", MODE_PRIVATE)
+                    .edit().remove("session_tokens_v1").apply();
+            startActivity(new Intent(this, com.luokewangguo.h5landscape.MainActivity.class));
+            finishAffinity();
+        });
+        addMenuRow(secondary, getString(R.string.menu_exit), null, true, () -> {
+            dismissMenu();
+            finishAffinity();
+        });
+
+        menuDialog = dialog;
+        showStyledDialog(dialog, content);
+    }
+
+    private String renderLabel() {
+        return getString(renderLevel == 0 ? R.string.render_performance
+                : (renderLevel == 1 ? R.string.render_balanced : R.string.render_high));
+    }
+
+    private void showStyledDialog(Dialog dialog, View content) {
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.68f);
+        }
+        dialog.show();
+        window = dialog.getWindow();
+        if (window == null) {
+            return;
+        }
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        int width = Math.min((int) (metrics.widthPixels * 0.9f), dp(720));
+        int maxHeight = (int) (metrics.heightPixels * 0.86f);
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.UNSPECIFIED);
+        int height = Math.min(content.getMeasuredHeight(), maxHeight);
+        window.setLayout(width, height);
+    }
+
+    private void addMenuRow(LinearLayout container, String title, String value,
+                            boolean danger, Runnable action) {
+        View row = getLayoutInflater().inflate(R.layout.item_game_menu_action, container, false);
+        TextView titleView = row.findViewById(R.id.game_menu_action_title);
+        TextView valueView = row.findViewById(R.id.game_menu_action_value);
+        TextView chevronView = row.findViewById(R.id.game_menu_action_chevron);
+        titleView.setText(title);
+        if (danger) {
+            titleView.setTextColor(getColor(R.color.menu_danger));
+            chevronView.setTextColor(getColor(R.color.menu_danger));
+        }
+        if (value != null && !value.isEmpty()) {
+            valueView.setText(value);
+            valueView.setVisibility(View.VISIBLE);
+        } else {
+            valueView.setVisibility(View.GONE);
+        }
+        row.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        params.bottomMargin = dp(4);
+        container.addView(row, params);
+    }
+
+    private void showUpdateSourceDialog() {
+        final UpdateSource[] sources = UpdateSource.values();
+        String[] labels = new String[sources.length];
+        for (int i = 0; i < sources.length; i++) {
+            labels[i] = getString(sources[i].labelResId);
+        }
         new AlertDialog.Builder(this)
-                .setTitle("洛克王国经典版")
-                .setItems(labels, (dialog, which) -> {
-                    switch (which) {
-                        case 0:
-                            startActivity(new Intent(this, com.luokewangguo.h5landscape.MainActivity.class)
-                                    .putExtra("check_update", true));
-                            break;
-                        case 1:
-                            showRenderDialog();
-                            break;
-                        case 2:
-                            reloadGame();
-                            break;
-                        case 3:
-                            getSharedPreferences("roco_classic_bridge", MODE_PRIVATE)
-                                    .edit().remove("session_tokens_v1").apply();
-                            startActivity(new Intent(this, com.luokewangguo.h5landscape.MainActivity.class));
-                            finishAffinity();
-                            break;
-                        case 4:
-                            finishAffinity();
-                            break;
-                    }
-                })
-                .setNegativeButton("继续游戏", null)
+                .setTitle(R.string.menu_update_source_title)
+                .setSingleChoiceItems(labels, new UpdateManager(getApplication()).getPreferredSource().ordinal(),
+                        (dialog, which) -> {
+                            new UpdateManager(getApplication()).setPreferredSource(sources[which]);
+                            dialog.dismiss();
+                            dismissMenu();
+                            showGameMenu();
+                        })
                 .show();
     }
 
     private void showRenderDialog() {
         final String[] options = {"流畅（1.0x）", "清晰（1.5x）", "高清（2.0x）"};
         new AlertDialog.Builder(this)
-                .setTitle("清晰度")
+                .setTitle(R.string.menu_render_title)
                 .setSingleChoiceItems(options, renderLevel, (dialog, which) -> {
                     renderLevel = which;
                     applyRenderSize();
                     dialog.dismiss();
+                    dismissMenu();
+                    showGameMenu();
                 })
                 .show();
     }
@@ -147,6 +259,11 @@ public class PlayerActivity extends GameActivity {
         }
         finish();
         startActivity(intent);
+    }
+
+    private int dp(int value) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
+                value, getResources().getDisplayMetrics());
     }
 
     @Override
@@ -162,7 +279,7 @@ public class PlayerActivity extends GameActivity {
         super.onCreate(savedInstanceState);
         statusView = new TextView(this);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statusView.setBackgroundColor(Color.parseColor("#AA000000"));
         statusView.setPadding(8, 8, 8, 8);
         FrameLayout overlay = new FrameLayout(this);
@@ -177,6 +294,11 @@ public class PlayerActivity extends GameActivity {
     private void onNativeStatus(String status) {
         Log.i("RocoRuffle", "status: " + status);
         runOnUiThread(() -> {
+            if (status.startsWith("FPS ")) {
+                statusView.setText(status);
+                statusView.setVisibility(View.VISIBLE);
+                return;
+            }
             if (statusLines.length() > 0) {
                 statusLines.append('\n');
             }
