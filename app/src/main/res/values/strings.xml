@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">洛克王国经典版</string>
-    <string name="menu_title">%1$s v%2$s</string>
+    <string name="menu_subtitle">点选项操作 · 点空白处关闭</string>
+    <string name="menu_version_badge">v%1$s</string>
+    <string name="menu_section_update_display">更新与画面</string>
+    <string name="menu_section_update">更新</string>
+    <string name="menu_section_session">会话</string>
+    <string name="menu_update_source_title">更新源</string>
+    <string name="menu_display_title">画面</string>
+    <string name="menu_render_title">渲染</string>
 
     <!-- 登录 / 游戏 -->
     <string name="login_starting">请登录 QQ（扫码或密码登录），成功后自动进入经典版</string>
@@ -10,14 +17,14 @@
     <string name="menu_reload_login">重新加载登录页</string>
     <string name="menu_relogin">重新登录</string>
     <string name="menu_exit">退出</string>
+    <string name="menu_reload_note">修改画面或渲染后会重新载入游戏。\n已保存的登录状态不受影响。</string>
+    <string name="menu_login_note">重新登录会清除已保存的 QQ 登录状态。</string>
     <string name="error_title">出错了</string>
     <string name="login_load_failed">登录页加载失败，请检查网络后重试。</string>
     <string name="ruffle_load_failed">游戏页面加载失败。</string>
     <string name="server_start_failed">本地服务启动失败，无法继续。</string>
     <string name="learned_server">发现服务器地址 %1$s:%2$d，正在重连…</string>
     <string name="auto_reload_limit">自动重连次数过多，请手动重新加载</string>
-    <string name="menu_display_mode">画面：%1$s（点击切换）</string>
-    <string name="menu_render_mode">渲染：%1$s（点击切换）</string>
     <string name="display_stretch">全屏拉伸</string>
     <string name="display_fit">等比例居中</string>
     <string name="render_balanced">清晰</string>
@@ -30,7 +37,6 @@
 
     <!-- 返回键菜单：更新 -->
     <string name="menu_check_update">检查更新</string>
-    <string name="menu_update_source">更新源：%1$s</string>
 
     <!-- 更新源 -->
     <string name="update_source_auto">自动选择（推荐）</string>

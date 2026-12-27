@@ -6,4 +6,22 @@
     <color name="splash_bg">#0D0B33</color>
     <color name="icon_bg">#1B2A8F</color>
     <color name="muted_text">#B8C4F4</color>
+
+    <!-- 返回键菜单 -->
+    <color name="menu_bg_start">#1B307A</color>
+    <color name="menu_bg_mid">#111D4F</color>
+    <color name="menu_bg_end">#080D2A</color>
+    <color name="menu_border">#4A68DD</color>
+    <color name="menu_row">#14FFFFFF</color>
+    <color name="menu_row_border">#24FFFFFF</color>
+    <color name="menu_chip">#1F337A</color>
+    <color name="menu_chip_border">#3F5FD9</color>
+    <color name="menu_text">#F4F7FF</color>
+    <color name="menu_text_muted">#AEB9E6</color>
+    <color name="menu_value">#9DE7FF</color>
+    <color name="menu_danger">#FFB7B7</color>
+    <color name="menu_badge">#2C230D</color>
+    <color name="menu_badge_border">#72551A</color>
+    <color name="menu_divider">#1FFFFFFF</color>
+    <color name="menu_ripple">#33FFD45A</color>
 </resources>

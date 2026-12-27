@@ -4,18 +4,21 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.View;
@@ -54,10 +57,8 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -113,7 +114,7 @@ public class MainActivity extends Activity {
     private int autoReloadCount;
     private boolean pendingLearnReload;
 
-    private AlertDialog menuDialog;
+    private Dialog menuDialog;
     private AlertDialog errorDialog;
     private final Set<String> loggedExternalHosts = new HashSet<>();
 
@@ -238,9 +239,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    @SuppressWarnings("deprecation")
     private void applyImmersiveMode() {
-        Window window = getWindow();
+        applyImmersiveMode(getWindow());
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersiveMode(Window window) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false);
             WindowInsetsController controller = window.getInsetsController();
@@ -873,95 +877,161 @@ public class MainActivity extends Activity {
             return;
         }
         dismissMenuDialog();
-        final List<String> labels = new ArrayList<>();
-        final List<Integer> actions = new ArrayList<>();
-        labels.add(getString(R.string.menu_check_update));
-        actions.add(ACTION_CHECK_UPDATE);
-        String sourceLabel = getString(updateManager != null
-                ? updateManager.getPreferredSource().labelResId
-                : R.string.update_source_auto);
-        labels.add(getString(R.string.menu_update_source, sourceLabel));
-        actions.add(ACTION_UPDATE_SOURCE);
-        if (mode == MODE_RUFFLE) {
-            labels.add(getString(R.string.menu_reload_ruffle));
-            actions.add(ACTION_RELOAD_RUFFLE);
-            labels.add(getString(R.string.menu_relogin));
-            actions.add(ACTION_RELOGIN);
-            labels.add(getString(R.string.menu_display_mode,
-                    getString(state.isFitDisplayMode()
-                            ? R.string.display_fit : R.string.display_stretch)));
-            actions.add(ACTION_TOGGLE_DISPLAY);
-            labels.add(getString(R.string.menu_render_mode,
-                    getString(state.isPerformanceRenderMode()
-                            ? R.string.render_performance : R.string.render_balanced)));
-            actions.add(ACTION_TOGGLE_RENDER);
-        } else if (mode == MODE_LOGIN) {
-            labels.add(getString(R.string.menu_reload_login));
-            actions.add(ACTION_RELOAD_LOGIN);
-            labels.add(getString(R.string.menu_relogin));
-            actions.add(ACTION_RELOGIN);
-        }
-        labels.add(getString(R.string.menu_exit));
-        actions.add(ACTION_EXIT);
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.menu_title,
-                        getString(R.string.app_name), currentVersionName))
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    int action = actions.get(which);
-                    switch (action) {
-                        case ACTION_CHECK_UPDATE:
-                            checkForUpdates(true);
-                            break;
-                        case ACTION_UPDATE_SOURCE:
-                            showUpdateSourceDialog();
-                            break;
-                        case ACTION_RELOAD_RUFFLE:
-                            autoReloadCount = 0;
-                            recreateRuffleWebView();
-                            break;
-                        case ACTION_RELOAD_LOGIN:
-                            if (loginWebView != null) {
-                                loginWebView.loadUrl(LOGIN_URL);
-                            }
-                            break;
-                        case ACTION_RELOGIN:
-                            showLogin();
-                            break;
-                        case ACTION_TOGGLE_DISPLAY:
-                            state.toggleDisplayMode();
-                            autoReloadCount = 0;
-                            Toast.makeText(this, getString(R.string.display_switched,
-                                    getString(state.isFitDisplayMode()
-                                            ? R.string.display_fit : R.string.display_stretch)),
-                                    Toast.LENGTH_SHORT).show();
-                            recreateRuffleWebView();
-                            break;
-                        case ACTION_TOGGLE_RENDER:
-                            state.toggleRenderMode();
-                            autoReloadCount = 0;
-                            Toast.makeText(this, getString(R.string.render_switched,
-                                    getString(state.isPerformanceRenderMode()
-                                            ? R.string.render_performance : R.string.render_balanced)),
-                                    Toast.LENGTH_SHORT).show();
-                            recreateRuffleWebView();
-                            break;
-                        case ACTION_EXIT:
-                            finish();
-                            break;
-                        default:
-                            break;
-                    }
-                })
-                .setNegativeButton(R.string.close, null)
-                .create();
+        View content = getLayoutInflater().inflate(R.layout.dialog_game_menu, null);
+        Dialog dialog = new Dialog(this, R.style.Theme_RocoLandscape_GameMenu);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(content);
+        dialog.setCanceledOnTouchOutside(true);
         dialog.setOnDismissListener(d -> {
             if (menuDialog == d) {
                 menuDialog = null;
             }
         });
+
+        TextView versionView = content.findViewById(R.id.game_menu_version);
+        versionView.setText(getString(R.string.menu_version_badge, currentVersionName));
+        content.findViewById(R.id.game_menu_close)
+                .setOnClickListener(v -> dialog.dismiss());
+
+        TextView primaryHeader = content.findViewById(R.id.game_menu_primary_header);
+        primaryHeader.setText(mode == MODE_RUFFLE
+                ? R.string.menu_section_update_display
+                : R.string.menu_section_update);
+        TextView noteView = content.findViewById(R.id.game_menu_note);
+        noteView.setText(mode == MODE_RUFFLE
+                ? R.string.menu_reload_note
+                : R.string.menu_login_note);
+
+        LinearLayout primaryRows = content.findViewById(R.id.game_menu_primary_rows);
+        LinearLayout secondaryRows = content.findViewById(R.id.game_menu_secondary_rows);
+        addMenuAction(primaryRows, getString(R.string.menu_check_update), null,
+                ACTION_CHECK_UPDATE, false);
+        String sourceLabel = getString(updateManager != null
+                ? updateManager.getPreferredSource().labelResId
+                : R.string.update_source_auto);
+        addMenuAction(primaryRows, getString(R.string.menu_update_source_title), sourceLabel,
+                ACTION_UPDATE_SOURCE, false);
+        if (mode == MODE_RUFFLE) {
+            addMenuAction(primaryRows, getString(R.string.menu_display_title),
+                    getString(state.isFitDisplayMode()
+                            ? R.string.display_fit : R.string.display_stretch),
+                    ACTION_TOGGLE_DISPLAY, false);
+            addMenuAction(primaryRows, getString(R.string.menu_render_title),
+                    getString(state.isPerformanceRenderMode()
+                            ? R.string.render_performance : R.string.render_balanced),
+                    ACTION_TOGGLE_RENDER, false);
+            addMenuAction(secondaryRows, getString(R.string.menu_reload_ruffle), null,
+                    ACTION_RELOAD_RUFFLE, false);
+        } else {
+            addMenuAction(secondaryRows, getString(R.string.menu_reload_login), null,
+                    ACTION_RELOAD_LOGIN, false);
+        }
+        addMenuAction(secondaryRows, getString(R.string.menu_relogin), null,
+                ACTION_RELOGIN, false);
+        addMenuAction(secondaryRows, getString(R.string.menu_exit), null,
+                ACTION_EXIT, true);
+
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.68f);
+        }
         menuDialog = dialog;
         dialog.show();
+
+        if (window != null) {
+            applyImmersiveMode(window);
+            DisplayMetrics metrics = getResources().getDisplayMetrics();
+            int width = Math.min((int) (metrics.widthPixels * 0.9f), dp(720));
+            int maxHeight = (int) (metrics.heightPixels * 0.86f);
+            content.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int height = Math.min(content.getMeasuredHeight(), maxHeight);
+            window.setLayout(width, height);
+        }
+    }
+
+    private void addMenuAction(LinearLayout container, String title, String value,
+                               int action, boolean danger) {
+        View row = getLayoutInflater().inflate(R.layout.item_game_menu_action, container, false);
+        TextView titleView = row.findViewById(R.id.game_menu_action_title);
+        TextView valueView = row.findViewById(R.id.game_menu_action_value);
+        TextView chevronView = row.findViewById(R.id.game_menu_action_chevron);
+        titleView.setText(title);
+        if (danger) {
+            titleView.setTextColor(getColor(R.color.menu_danger));
+        }
+        if (value != null && !value.isEmpty()) {
+            valueView.setText(value);
+            valueView.setVisibility(View.VISIBLE);
+            chevronView.setVisibility(View.GONE);
+        } else {
+            valueView.setVisibility(View.GONE);
+            chevronView.setVisibility(View.VISIBLE);
+            if (danger) {
+                chevronView.setTextColor(getColor(R.color.menu_danger));
+            }
+        }
+        row.setContentDescription(value != null && !value.isEmpty()
+                ? title + "，" + value
+                : title);
+        row.setOnClickListener(v -> {
+            dismissMenuDialog();
+            handleMenuAction(action);
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        params.bottomMargin = dp(4);
+        container.addView(row, params);
+    }
+
+    private void handleMenuAction(int action) {
+        switch (action) {
+            case ACTION_CHECK_UPDATE:
+                checkForUpdates(true);
+                break;
+            case ACTION_UPDATE_SOURCE:
+                showUpdateSourceDialog();
+                break;
+            case ACTION_RELOAD_RUFFLE:
+                autoReloadCount = 0;
+                recreateRuffleWebView();
+                break;
+            case ACTION_RELOAD_LOGIN:
+                if (loginWebView != null) {
+                    loginWebView.loadUrl(LOGIN_URL);
+                }
+                break;
+            case ACTION_RELOGIN:
+                showLogin();
+                break;
+            case ACTION_TOGGLE_DISPLAY:
+                state.toggleDisplayMode();
+                autoReloadCount = 0;
+                Toast.makeText(this, getString(R.string.display_switched,
+                        getString(state.isFitDisplayMode()
+                                ? R.string.display_fit : R.string.display_stretch)),
+                        Toast.LENGTH_SHORT).show();
+                recreateRuffleWebView();
+                break;
+            case ACTION_TOGGLE_RENDER:
+                state.toggleRenderMode();
+                autoReloadCount = 0;
+                Toast.makeText(this, getString(R.string.render_switched,
+                        getString(state.isPerformanceRenderMode()
+                                ? R.string.render_performance : R.string.render_balanced)),
+                        Toast.LENGTH_SHORT).show();
+                recreateRuffleWebView();
+                break;
+            case ACTION_EXIT:
+                finish();
+                break;
+            default:
+                break;
+        }
     }
 
     private void showErrorDialog(String title, String message, Runnable retry) {
@@ -984,7 +1054,7 @@ public class MainActivity extends Activity {
     }
 
     private void dismissMenuDialog() {
-        AlertDialog dialog = menuDialog;
+        Dialog dialog = menuDialog;
         menuDialog = null;
         if (dialog != null) {
             dialog.dismiss();
