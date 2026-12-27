@@ -46,7 +46,8 @@
             android:name="rs.ruffle.PlayerActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false"
-            android:screenOrientation="sensorLandscape">
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.RocoNative">
             <meta-data android:name="android.app.lib_name" android:value="ruffle_android" />
         </activity>
     </application>
