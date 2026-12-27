@@ -23,7 +23,9 @@
 - `Library` 新增 `release_movie()`：移除对应 `MovieLibrary`，清理 `Avm2ClassRegistry`
   中该影片的符号类映射；累计释放的压缩字节数。
 - `Avm2` 新增 `unregister_broadcast_listeners_of_movie()`，移除已卸载影片的广播事件监听。
-- AVM2 `Loader.unload()` 和 `Loader.unloadAndStop()` 在移除内容后释放其符号库并移除广播监听。
+- AVM2 `Loader.unload()` 和 `Loader.unloadAndStop()` 不再立即删除符号库，而是记录内容根节点的弱引用；
+  等该内容真正不可达后，再在后续帧释放符号库，避免游戏把 `Loader.content` 保留下来继续显示时文字/动画失去字体或符号。
+  同时给 TextField 的字体查找加上缺失保护，避免渲染时 panic。
 - 卸载较大的 SWF（压缩后 ≥ 256KB）或累计释放量达到 4MB 时，请求在下一帧执行完整 GC；
   避免小图片/宠物预览频繁卸载时每张图都触发一次 GC，同时防止资源无限累积。
 
@@ -38,7 +40,11 @@
 - 60 次加载/卸载大 SWF（HomePluginLib 约 1.1MB、SpiritBagPluginLib 约 0.9MB）：
   原版峰值 632,619,008 字节（约 603MB）→ 修补版稳定在 33,947,648 字节（约 32MB）。
 - 120 次加载/卸载小 SWF/图片（约 97KB、175KB、31KB）：
-  原版峰值 105,119,744 字节（约 100MB）→ 修补版稳定在 55,050,240 字节（约 52.5MB）。
+  原版峰值 105,119,744 字节（约 100MB）→ 修补版稳定在 55,246,848 字节（约 52.7MB）。
+
+另外测试了“卸载 Loader 后把 `loader.content` 保留并继续显示”的路径（模拟游戏
+`LocalFileQueueLoader` 的用法），修补版会保留符号库直到该内容不可达，避免这一路径触发
+TextField 渲染 panic。
 
 注意：此修复会在 `Loader.unload()` 后放弃该影片的符号库；已经在内存中的对象仍可使用，
 但之后若仍尝试从同一个已卸载影片实例化新的符号，行为会与 Flash Player 略有不同。
