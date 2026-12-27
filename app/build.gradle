@@ -1,6 +1,5 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
 }
 
 // 本地默认值；GitHub Actions 通过 -PversionCodeOverride / -PversionNameOverride 注入版本。
@@ -18,10 +17,6 @@ android {
         targetSdk 35
         versionCode resolvedVersionCode
         versionName resolvedVersionName
-        ndk {
-            abiFilters 'arm64-v8a'
-        }
-        buildConfigField 'boolean', 'TEST', 'false'
     }
 
     signingConfigs {
@@ -53,11 +48,6 @@ android {
         checkReleaseBuilds true
         warningsAsErrors false
     }
-
-    buildFeatures {
-        prefab true
-        buildConfig true
-    }
 }
 
 dependencies {
@@ -65,11 +55,4 @@ dependencies {
     implementation 'org.nanohttpd:nanohttpd:2.3.1'
     implementation 'org.java-websocket:Java-WebSocket:1.5.3'
     implementation 'org.slf4j:slf4j-nop:1.7.36'
-    implementation 'androidx.games:games-activity:3.0.5'
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-}
-
-configurations.all {
-    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
-    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
 }

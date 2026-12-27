@@ -31,6 +31,7 @@ final class BridgeState {
     private static final String[] TOKEN_KEYS = {"angel_uin", "angel_key", "skey", "pskey"};
     private static final String KEY_DISPLAY_MODE = "display_mode";
     private static final String KEY_RENDER_MODE = "render_mode";
+    private static final String KEY_RENDER_MIGRATED = "render_mode_migrated_v2";
     private static final String DISPLAY_STRETCH = "stretch";
     private static final String DISPLAY_FIT = "fit";
     private static final String RENDER_BALANCED = "balanced";
@@ -133,18 +134,6 @@ final class BridgeState {
     boolean hasTokens() {
         synchronized (lock) {
             return hasTokensLocked();
-        }
-    }
-
-    String buildFlashVars() {
-        synchronized (lock) {
-            StringBuilder sb = new StringBuilder();
-            sb.append("config=").append(Uri.encode("https://res.17roco.qq.com/Global.xml"));
-            String[] keys = {"angel_uin", "angel_key", "skey", "pskey"};
-            for (String key : keys) {
-                sb.append('&').append(key).append('=').append(Uri.encode(tokens.optString(key, "")));
-            }
-            return sb.toString();
         }
     }
 
@@ -288,7 +277,14 @@ final class BridgeState {
      */
     int getRenderLevel() {
         synchronized (lock) {
-            String mode = preferences.getString(KEY_RENDER_MODE, RENDER_BALANCED);
+            // 首次升级默认使用「流畅 1.0x」，降低 GPU/显存压力，延缓长时间游玩后卡顿。
+            if (!preferences.getBoolean(KEY_RENDER_MIGRATED, false)) {
+                preferences.edit()
+                        .putString(KEY_RENDER_MODE, RENDER_PERFORMANCE)
+                        .putBoolean(KEY_RENDER_MIGRATED, true)
+                        .apply();
+            }
+            String mode = preferences.getString(KEY_RENDER_MODE, RENDER_PERFORMANCE);
             if (RENDER_PERFORMANCE.equals(mode)) {
                 return 0;
             }

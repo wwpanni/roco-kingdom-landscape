@@ -13,7 +13,7 @@
     <!-- 登录 / 游戏 -->
     <string name="login_starting">请登录 QQ（扫码或密码登录），成功后自动进入经典版</string>
     <string name="login_success">已获取登录信息，正在启动经典版 Ruffle…</string>
-    <string name="menu_reload_ruffle">重新加载游戏</string>
+    <string name="menu_reload_ruffle">清理内存并重新加载</string>
     <string name="menu_reload_login">重新加载登录页</string>
     <string name="menu_relogin">重新登录</string>
     <string name="menu_exit">退出</string>

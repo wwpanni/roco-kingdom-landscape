@@ -43,7 +43,7 @@ final class RuffleRequestProxy {
                     + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private static final int MAX_ASSET_CACHE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_CACHEABLE_ASSET_BYTES = 8 * 1024 * 1024;
-    private static final long ASSET_DISK_CACHE_BYTES = 128L * 1024 * 1024;
+    private static final long ASSET_DISK_CACHE_BYTES = 256L * 1024 * 1024;
     private static final long ASSET_DISK_TARGET_BYTES = ASSET_DISK_CACHE_BYTES * 9L / 10L;
     private static final long DEFAULT_DISK_TTL_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int DISK_CACHE_MAGIC = 0x524F434F;
@@ -61,6 +61,10 @@ final class RuffleRequestProxy {
             };
 
     private RuffleRequestProxy() {
+    }
+
+    static void clearMemoryCache() {
+        ASSET_CACHE.evictAll();
     }
 
     static WebResourceResponse intercept(BridgeState state, WebResourceRequest request) {

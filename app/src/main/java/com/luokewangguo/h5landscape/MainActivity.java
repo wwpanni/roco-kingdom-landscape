@@ -191,12 +191,11 @@ public class MainActivity extends Activity {
             state.log("使用已保存的登录会话，跳过 QQ 登录");
             mode = MODE_RUFFLE;
             autoReloadCount = 0;
-            startNativeRuffle();
+            createRuffleWebView();
         } else {
             showLogin();
         }
-        checkForUpdates(getIntent() != null
-                && getIntent().getBooleanExtra("check_update", false));
+        checkForUpdates(false);
     }
 
     private boolean startBridgeServers() {
@@ -746,29 +745,11 @@ public class MainActivity extends Activity {
         loginWebView = null;
         destroyWebView(oldLogin);
         Toast.makeText(this, R.string.login_success, Toast.LENGTH_LONG).show();
-        startNativeRuffle();
+        createRuffleWebView();
         switching = false;
     }
 
     // ---------------------------------------------------------------- ruffle
-
-    private void startNativeRuffle() {
-        if (destroyed || isFinishing()) {
-            return;
-        }
-        try {
-            Intent intent = new Intent(this, rs.ruffle.PlayerActivity.class);
-            intent.putExtra("swf_uri", "https://res.17roco.qq.com/main.swf?" + System.currentTimeMillis());
-            intent.putExtra("flash_vars", state.buildFlashVars());
-            state.log("启动 Android 原生 Ruffle 播放器");
-            startActivity(intent);
-            finish();
-        } catch (Exception exception) {
-            state.log("启动原生 Ruffle 失败: " + exception.getClass().getSimpleName());
-            showErrorDialog(getString(R.string.error_title),
-                    getString(R.string.ruffle_load_failed), null);
-        }
-    }
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     private void configureRuffleWebView(WebView webView) {
@@ -828,6 +809,7 @@ public class MainActivity extends Activity {
         }
         dismissDialogs();
         pendingLearnReload = false;
+        RuffleRequestProxy.clearMemoryCache();
         WebView oldRuffle = ruffleWebView;
         ruffleWebView = null;
         destroyWebView(oldRuffle);
