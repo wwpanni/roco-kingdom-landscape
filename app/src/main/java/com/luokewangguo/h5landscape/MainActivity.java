@@ -920,8 +920,7 @@ public class MainActivity extends Activity {
                             ? R.string.display_fit : R.string.display_stretch),
                     ACTION_CHOOSE_DISPLAY, false);
             addMenuAction(primaryRows, getString(R.string.menu_render_title),
-                    getString(state.isPerformanceRenderMode()
-                            ? R.string.render_performance : R.string.render_balanced),
+                    getString(renderLabelResId(state.getRenderLevel())),
                     ACTION_CHOOSE_RENDER, false);
             addMenuAction(secondaryRows, getString(R.string.menu_reload_ruffle), null,
                     ACTION_RELOAD_RUFFLE, false);
@@ -1063,33 +1062,43 @@ public class MainActivity extends Activity {
     }
 
     private void showRenderModeDialog() {
-        boolean performance = state.isPerformanceRenderMode();
+        int checked = state.getRenderLevel();
         showChoiceDialog(
                 getString(R.string.menu_render_title),
                 getString(R.string.choice_render_subtitle),
                 new String[]{
+                        getString(R.string.render_performance),
                         getString(R.string.render_balanced),
-                        getString(R.string.render_performance)
+                        getString(R.string.render_high)
                 },
                 new String[]{
+                        getString(R.string.choice_render_performance_desc),
                         getString(R.string.choice_render_balanced_desc),
-                        getString(R.string.choice_render_performance_desc)
+                        getString(R.string.choice_render_high_desc)
                 },
-                performance ? 1 : 0,
+                checked,
                 index -> {
-                    boolean nextPerformance = index == 1;
-                    if (nextPerformance == state.isPerformanceRenderMode()) {
+                    if (checked == index) {
                         return;
                     }
-                    state.setPerformanceRenderMode(nextPerformance);
+                    state.setRenderLevel(index);
                     autoReloadCount = 0;
                     Toast.makeText(this,
                             getString(R.string.render_switched,
-                                    getString(nextPerformance
-                                            ? R.string.render_performance : R.string.render_balanced)),
+                                    getString(renderLabelResId(index))),
                             Toast.LENGTH_SHORT).show();
                     recreateRuffleWebView();
                 });
+    }
+
+    private int renderLabelResId(int level) {
+        if (level <= 0) {
+            return R.string.render_performance;
+        }
+        if (level >= 2) {
+            return R.string.render_high;
+        }
+        return R.string.render_balanced;
     }
 
     private void showChoiceDialog(String title, String subtitle, String[] optionTitles,

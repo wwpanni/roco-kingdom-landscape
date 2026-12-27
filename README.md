@@ -13,8 +13,8 @@
   返回菜单“重新登录”可清除。
 - 画面默认全屏拉伸铺满（覆盖经典版 `Stage.align="TL"`），可在返回菜单切换
   “等比例居中”。
-- 内置目录/日志/区服 Socket 映射，自动学习缺少的服务器地址；默认渲染分辨率
-  上限 1.5x，可切换“清晰/流畅”。
+- 内置目录/日志/区服 Socket 映射，自动学习缺少的服务器地址；清晰度可选
+  “流畅（1.0x）/ 清晰（1.5x）/ 高清（2.0x）”，默认清晰。
 - 应用内更新：检查 `latest` Release 的 `update.json`，下载并校验大小和 SHA-256 后
   调起系统安装；更新源支持“自动（GitHub → 国内加速）/ GitHub 直连 / 国内加速”。
   打开 App 会自动检查，也可按返回菜单 →“检查更新”。
@@ -58,7 +58,7 @@ GitHub Actions 自动注入版本：
 ## 目录
 
 - `app/src/main/java/com/luokewangguo/h5landscape/`
-  - `MainActivity.java`：登录/游戏 WebView、返回菜单、画面与渲染设置、应用内更新 UI。
+  - `MainActivity.java`：登录/游戏 WebView、返回菜单、画面与清晰度设置、应用内更新 UI。
   - `BridgeState.java` / `TokenVault.java`：服务器映射与加密会话存储。
   - `StaticAssetServer.java` / `SocketBridgeServer.java` / `RuffleRequestProxy.java`：
     本地 Ruffle 页面服务、WebSocket→TCP Socket 桥接、游戏 HTTP 代理与 CORS。

@@ -31,6 +31,7 @@ final class BridgeState {
     private static final String DISPLAY_FIT = "fit";
     private static final String RENDER_BALANCED = "balanced";
     private static final String RENDER_PERFORMANCE = "performance";
+    private static final String RENDER_HIGH = "high";
     private static final int PRESEED_ZONE_COUNT = 200;
     private static final int PRESEED_ZONE_PORT = 443;
     private static final Pattern ZONE_HOST_PATTERN =
@@ -264,22 +265,45 @@ final class BridgeState {
         }
     }
 
-    boolean isPerformanceRenderMode() {
+    /**
+     * @return 0=流畅，1=清晰，2=高清
+     */
+    int getRenderLevel() {
         synchronized (lock) {
-            return RENDER_PERFORMANCE.equals(
-                    preferences.getString(KEY_RENDER_MODE, RENDER_BALANCED));
+            String mode = preferences.getString(KEY_RENDER_MODE, RENDER_BALANCED);
+            if (RENDER_PERFORMANCE.equals(mode)) {
+                return 0;
+            }
+            if (RENDER_HIGH.equals(mode)) {
+                return 2;
+            }
+            return 1;
         }
     }
 
-    void setPerformanceRenderMode(boolean performance) {
+    void setRenderLevel(int level) {
         synchronized (lock) {
-            preferences.edit().putString(KEY_RENDER_MODE,
-                    performance ? RENDER_PERFORMANCE : RENDER_BALANCED).apply();
+            String mode;
+            if (level <= 0) {
+                mode = RENDER_PERFORMANCE;
+            } else if (level >= 2) {
+                mode = RENDER_HIGH;
+            } else {
+                mode = RENDER_BALANCED;
+            }
+            preferences.edit().putString(KEY_RENDER_MODE, mode).apply();
         }
     }
 
     float getDprCap() {
-        return isPerformanceRenderMode() ? 1.0f : 1.5f;
+        int level = getRenderLevel();
+        if (level == 0) {
+            return 1.0f;
+        }
+        if (level == 2) {
+            return 2.0f;
+        }
+        return 1.5f;
     }
 
     /**
