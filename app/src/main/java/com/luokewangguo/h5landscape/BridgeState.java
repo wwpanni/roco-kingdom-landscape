@@ -9,6 +9,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -36,6 +39,7 @@ final class BridgeState {
     private static final int PRESEED_ZONE_PORT = 443;
     private static final Pattern ZONE_HOST_PATTERN =
             Pattern.compile("^zone(\\d+)\\.17roco\\.qq\\.com$");
+    private final Context appContext;
     private final SharedPreferences preferences;
     private final Object lock = new Object();
     // key = host:port
@@ -44,7 +48,8 @@ final class BridgeState {
     private int wsPort;
 
     BridgeState(Context context) {
-        preferences = context.getApplicationContext()
+        appContext = context.getApplicationContext();
+        preferences = appContext
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         loadMappingsLocked();
         // 经典版固定使用的服务器：目录、日志，以及常见区服 zone1~zone200:443。
@@ -347,5 +352,20 @@ final class BridgeState {
             return;
         }
         Log.i(TAG, message.length() > 700 ? message.substring(0, 700) + "…" : message);
+    }
+
+    byte[] readAsset(String path) {
+        try (InputStream input = appContext.getAssets().open(path)) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } catch (IOException exception) {
+            Log.w(TAG, "Unable to read bundled asset: " + path, exception);
+            return null;
+        }
     }
 }

@@ -754,6 +754,9 @@ public class MainActivity extends Activity {
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     private void configureRuffleWebView(WebView webView) {
         applyCommonWebSettings(webView.getSettings(), false);
+        // 仓库兼容补丁通过拦截请求返回，禁用 WebView HTTP 缓存，
+        // 避免旧版 SpiritStorageApp.swf 仍从缓存里被加载。
+        webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         webView.setBackgroundColor(Color.BLACK);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);

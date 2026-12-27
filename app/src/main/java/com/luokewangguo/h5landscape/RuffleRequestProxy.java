@@ -35,6 +35,8 @@ final class RuffleRequestProxy {
     private static final int MAX_CACHEABLE_ASSET_BYTES = 8 * 1024 * 1024;
     private static final int ASSET_ATTEMPTS = 3;
     private static final long ASSET_RETRY_DELAY_MS = 200L;
+    private static final String STORAGE_APP_ASSET = "roco/SpiritStorageApp.swf";
+    private static volatile byte[] patchedStorageApp;
     private static final LruCache<String, CachedAsset> ASSET_CACHE =
             new LruCache<String, CachedAsset>(MAX_ASSET_CACHE_BYTES) {
                 @Override
@@ -74,6 +76,13 @@ final class RuffleRequestProxy {
         if (!"GET".equals(method) && !"HEAD".equals(method)) {
             state.log("HTTP " + method + " 未代理(WebView 不提供请求体): " + safeHostPath(uri));
             return null;
+        }
+        if ("GET".equals(method) && isStorageAppPath(uri)) {
+            WebResourceResponse patched = patchedStorageAppResponse(state, origin);
+            if (patched != null) {
+                state.log("使用内置仓库兼容模块");
+                return patched;
+            }
         }
         if (isCacheableAsset(uri, method, requestHeaders)) {
             return interceptCachedAsset(state, uri, requestHeaders, origin);
@@ -184,6 +193,35 @@ final class RuffleRequestProxy {
             }
         }
         return cached.toResponse(origin);
+    }
+
+    private static WebResourceResponse patchedStorageAppResponse(BridgeState state, String origin) {
+        byte[] data = patchedStorageApp;
+        if (data == null) {
+            data = state.readAsset(STORAGE_APP_ASSET);
+            if (data != null) {
+                patchedStorageApp = data;
+            }
+        }
+        if (data == null) {
+            return null;
+        }
+        Map<String, String> headers = corsHeaders(origin);
+        headers.put("Cache-Control", "no-store");
+        return new WebResourceResponse("application/x-shockwave-flash", null, 200, "OK",
+                headers, new ByteArrayInputStream(data));
+    }
+
+    private static boolean isStorageAppPath(Uri uri) {
+        String path = uri.getPath();
+        if (path == null) {
+            return false;
+        }
+        String lower = path.toLowerCase(Locale.US);
+        int slash = lower.lastIndexOf('/');
+        String name = slash >= 0 ? lower.substring(slash + 1) : lower;
+        return name.equals("spiritstorageapp.swf")
+                || name.matches("spiritstorageapp_\\d+\\.swf");
     }
 
     private static CachedAsset fetchAsset(BridgeState state, Uri uri,
