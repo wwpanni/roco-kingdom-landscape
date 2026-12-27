@@ -37,6 +37,10 @@
     <string name="login_recovery_message">游戏长时间停在服务器选择界面，可能是保存的登录会话已经失效。\n\n可以重新登录 QQ 获取新的游戏会话；如果只是网络较慢，也可以继续等待。</string>
     <string name="login_recovery_relogin">重新登录</string>
     <string name="login_recovery_wait">继续等待</string>
+    <string name="game_stuck_title">游戏可能卡住了</string>
+    <string name="game_stuck_message">检测到连续点击都被游戏里的加载窗口挡住，可能卡在加载状态。\n\n可以重新加载游戏（会回到游戏主界面）；如果只是网络较慢，也可以继续等待。</string>
+    <string name="game_stuck_reload">重新加载</string>
+    <string name="game_stuck_wait">继续等待</string>
     <string name="server_start_failed">本地服务启动失败，无法继续。</string>
     <string name="learned_server">发现服务器地址 %1$s:%2$d，正在重连…</string>
     <string name="auto_reload_limit">自动重连次数过多，请手动重新加载</string>

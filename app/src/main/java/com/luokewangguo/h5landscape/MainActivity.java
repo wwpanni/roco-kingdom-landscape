@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -92,6 +93,10 @@ public class MainActivity extends Activity {
     private static final long COOKIE_SCAN_INTERVAL_MS = 2500L;
     private static final long LOGIN_RECOVERY_PROMPT_DELAY_MS = 3000L;
     private static final int LOGIN_RETRY_CONNECTIONS = 2;
+    private static final long STUCK_GAME_TAP_WINDOW_MS = 15000L;
+    private static final long STUCK_GAME_TAP_SPAN_MS = 6000L;
+    private static final int STUCK_GAME_TAP_COUNT = 4;
+    private static final long STUCK_GAME_PROMPT_COOLDOWN_MS = 30000L;
     private static final int MAX_AUTO_RELOADS = 10;
     private static final int REQUEST_INSTALL_PERMISSION = 1002;
     private static final String[] TOKEN_KEYS = {"angel_uin", "angel_key", "skey", "pskey"};
@@ -124,6 +129,12 @@ public class MainActivity extends Activity {
     private boolean loginZoneConnected;
     private boolean loginRecoveryCheckScheduled;
     private boolean loginRecoveryPrompted;
+    private AlertDialog stuckGameDialog;
+    private int blockedGameTapCount;
+    private long firstBlockedGameTapAt;
+    private long lastBlockedGameTapAt;
+    private long blockedGamePromptCooldownUntil;
+    private boolean blockedGamePromptShown;
     private final Set<String> loggedExternalHosts = new HashSet<>();
 
     private UpdateManager updateManager;
@@ -299,6 +310,67 @@ public class MainActivity extends Activity {
     private void dismissLoginRecoveryDialog() {
         AlertDialog dialog = loginRecoveryDialog;
         loginRecoveryDialog = null;
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
+    private void handleBlockedGameTap() {
+        if (destroyed || mode != MODE_RUFFLE) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (blockedGamePromptShown) {
+            if (stuckGameDialog != null || now < blockedGamePromptCooldownUntil) {
+                return;
+            }
+            blockedGamePromptShown = false;
+            blockedGameTapCount = 0;
+            firstBlockedGameTapAt = 0;
+        }
+        if (firstBlockedGameTapAt == 0
+                || now - lastBlockedGameTapAt > STUCK_GAME_TAP_WINDOW_MS) {
+            firstBlockedGameTapAt = now;
+            blockedGameTapCount = 0;
+        }
+        lastBlockedGameTapAt = now;
+        blockedGameTapCount++;
+        if (blockedGameTapCount >= STUCK_GAME_TAP_COUNT
+                && now - firstBlockedGameTapAt >= STUCK_GAME_TAP_SPAN_MS) {
+            showStuckGameDialog();
+        }
+    }
+
+    private void showStuckGameDialog() {
+        if (destroyed || isFinishing() || mode != MODE_RUFFLE || stuckGameDialog != null
+                || loginRecoveryDialog != null || menuDialog != null || choiceDialog != null
+                || errorDialog != null || updateAvailableDialog != null
+                || updateDownloadDialog != null) {
+            return;
+        }
+        blockedGamePromptShown = true;
+        state.log("连续点击被游戏加载遮罩挡住，提示重新加载游戏");
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.game_stuck_title)
+                .setMessage(R.string.game_stuck_message)
+                .setPositiveButton(R.string.game_stuck_reload,
+                        (d, which) -> recreateRuffleWebView())
+                .setNegativeButton(R.string.game_stuck_wait, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (stuckGameDialog == d) {
+                stuckGameDialog = null;
+                blockedGamePromptCooldownUntil = SystemClock.elapsedRealtime()
+                        + STUCK_GAME_PROMPT_COOLDOWN_MS;
+            }
+        });
+        stuckGameDialog = dialog;
+        dialog.show();
+    }
+
+    private void dismissStuckGameDialog() {
+        AlertDialog dialog = stuckGameDialog;
+        stuckGameDialog = null;
         if (dialog != null) {
             dialog.dismiss();
         }
@@ -777,6 +849,12 @@ public class MainActivity extends Activity {
         loginRecoveryCheckScheduled = false;
         loginRecoveryPrompted = false;
         dismissLoginRecoveryDialog();
+        blockedGameTapCount = 0;
+        firstBlockedGameTapAt = 0;
+        lastBlockedGameTapAt = 0;
+        blockedGamePromptCooldownUntil = 0;
+        blockedGamePromptShown = false;
+        dismissStuckGameDialog();
         WebView webView;
         try {
             webView = new WebView(this);
@@ -816,6 +894,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void onConsole(final String level, final String text) {
             runOnUiThread(() -> handleRuffleConsole(text));
+        }
+
+        @JavascriptInterface
+        public void onBlockedTap() {
+            runOnUiThread(() -> handleBlockedGameTap());
         }
     }
 
@@ -1327,6 +1410,7 @@ public class MainActivity extends Activity {
         dismissChoiceDialog();
         dismissErrorDialog();
         dismissLoginRecoveryDialog();
+        dismissStuckGameDialog();
     }
 
     // ---------------------------------------------------------------- updates
