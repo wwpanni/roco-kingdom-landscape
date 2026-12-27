@@ -3,8 +3,8 @@ plugins {
 }
 
 // 本地默认值；GitHub Actions 通过 -PversionCodeOverride / -PversionNameOverride 注入版本。
-def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '1000000005').toString().toInteger()
-def resolvedVersionName = (project.findProperty('versionNameOverride') ?: '1.1.5').toString()
+def resolvedVersionCode = (project.findProperty('versionCodeOverride') ?: '1000000031').toString().toInteger()
+def resolvedVersionName = (project.findProperty('versionNameOverride') ?: '1.1.28').toString()
 
 android {
     // 沿用原 H5 版 namespace/applicationId 和签名，保证已有安装可以通过应用内更新升级到经典版。
