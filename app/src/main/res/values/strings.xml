@@ -17,7 +17,7 @@
     <string name="menu_reload_login">重新加载登录页</string>
     <string name="menu_relogin">重新登录</string>
     <string name="menu_exit">退出</string>
-    <string name="menu_live_apply_note">画面与清晰度会立即生效，无需重新载入游戏。</string>
+    <string name="menu_live_apply_note">画面与清晰度会立即生效；后台运行在重新加载游戏后生效。</string>
     <string name="menu_login_note">重新登录会清除已保存的 QQ 登录状态。</string>
     <string name="choice_display_subtitle">选择后立即生效，无需重新载入游戏</string>
     <string name="choice_render_subtitle">选择清晰度，立即生效，无需重新载入游戏</string>
@@ -55,7 +55,7 @@
     <string name="menu_check_update">检查更新</string>
 
     <!-- 更新源 -->
-    <string name="update_source_auto">自动选择（推荐）</string>
+    <string name="update_source_auto">自动选择（GitHub → 国内加速）</string>
     <string name="update_source_github">GitHub 直连</string>
     <string name="update_source_mirror">国内加速（git.6666519.xyz）</string>
     <string name="update_source_title">选择更新源</string>
@@ -82,4 +82,24 @@
     <string name="update_install_permission_denied">未获得安装权限，无法完成更新</string>
     <string name="update_install_unavailable">无法调起系统安装程序，请检查系统设置</string>
     <string name="update_file_missing">安装包不存在，请重新下载更新</string>
+
+    <!-- 性能与诊断 -->
+    <string name="menu_diagnostics">性能与诊断</string>
+    <string name="menu_background_title">后台运行</string>
+    <string name="background_title">后台运行</string>
+    <string name="background_pause">省电（暂停）</string>
+    <string name="background_keep">保持连接（继续运行）</string>
+    <string name="choice_background_subtitle">选择切到后台时的处理方式（重新加载游戏后生效）</string>
+    <string name="choice_background_pause_desc">切到后台暂停游戏，省电；回来后可能偶尔掉线</string>
+    <string name="choice_background_keep_desc">切到后台继续运行以保持连接，会多耗一些电量和流量（实验功能）</string>
+    <string name="background_switched">后台运行已切换为：%1$s，重新加载游戏后生效</string>
+    <string name="diagnostics_title">性能与诊断</string>
+    <string name="diagnostics_copy">复制信息</string>
+    <string name="diagnostics_reset_auto">恢复自动画质</string>
+    <string name="diagnostics_copied">诊断信息已复制</string>
+    <string name="diagnostics_copy_failed">复制失败</string>
+    <string name="diagnostics_reset_done">已恢复自动画质；渲染方式将在下次重新加载游戏后生效</string>
+    <string name="ruffle_recovery_failed">游戏页面多次异常退出，已停止自动恢复。点击重试重新加载。</string>
+    <string name="renderer_recovery_toast">渲染异常，已自动切换兼容方式并重新加载</string>
+    <string name="gpu_recovery_toast">显存占用过高，已自动降低画质并重新加载画面</string>
 </resources>

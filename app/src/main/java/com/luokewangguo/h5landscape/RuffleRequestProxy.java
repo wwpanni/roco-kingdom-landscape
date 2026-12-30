@@ -23,16 +23,24 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 在 WebView 网络层拦截 Ruffle 对 17roco 域名的 HTTP 请求，原生转发并补上 CORS 头。
+ * 在 WebView 网络层拦截 Ruffle 的 HTTP 请求，原生转发并补上 CORS 头。
  *
  * <p>关键点：SWF 的 URL 仍然是官方地址（如 https://res.17roco.qq.com/main.swf），
  * 这样游戏里的域名校验（checkDomain）和相对路径解析才会正常。浏览器同源策略由
  * shouldInterceptRequest 返回的 CORS 响应头解决。</p>
+ *
+ * <p>除 17roco 外，官方还要从部分非 17roco 域名加载资源，最典型的是 Global.xml 里的
+ * AVATAR_ROOT（好友/宠物头像图床，形如 https://roco-xxxx.sh.gfp.tencent-cloud.com/）。
+ * 这些 CDN 不带 Access-Control-Allow-Origin，如果不代理，Ruffle 的 fetch 会被
+ * WebView 的跨域策略拦截，表现就是头像一直空白/显示占位图。</p>
  *
  * <p>原型限制：目前只代理 GET / HEAD / OPTIONS；POST 带有请求体，WebView 的
  * shouldInterceptRequest 无法读取，暂时放行。</p>
@@ -52,6 +60,8 @@ final class RuffleRequestProxy {
     private static final long ASSET_RETRY_DELAY_MS = 200L;
     private static final String STORAGE_APP_ASSET = "roco/SpiritStorageApp.swf";
     private static volatile byte[] patchedStorageApp;
+    private static final Set<String> LOGGED_EXTERNAL_HOSTS =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private static final LruCache<String, CachedAsset> ASSET_CACHE =
             new LruCache<String, CachedAsset>(MAX_ASSET_CACHE_BYTES) {
                 @Override
@@ -74,8 +84,12 @@ final class RuffleRequestProxy {
                 || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
             return null;
         }
-        if (!isGameHost(host.toLowerCase(Locale.US))) {
+        String lowerHost = host.toLowerCase(Locale.US);
+        if ("127.0.0.1".equals(lowerHost) || "localhost".equals(lowerHost)) {
             return null;
+        }
+        if (!isGameHost(lowerHost) && LOGGED_EXTERNAL_HOSTS.add(lowerHost)) {
+            state.log("Ruffle 代理外部资源主机: " + lowerHost);
         }
 
         Map<String, String> requestHeaders = request.getRequestHeaders();
@@ -343,7 +357,13 @@ final class RuffleRequestProxy {
 
     private static boolean isCacheableAsset(Uri uri, String method,
             Map<String, String> requestHeaders) {
-        if (!"GET".equals(method) || !"res.17roco.qq.com".equalsIgnoreCase(uri.getHost())) {
+        if (!"GET".equals(method) || uri.getHost() == null) {
+            return false;
+        }
+        String lowerHost = uri.getHost().toLowerCase(Locale.US);
+        boolean resHost = "res.17roco.qq.com".equals(lowerHost);
+        boolean avatarHost = isAvatarHost(lowerHost);
+        if (!resHost && !avatarHost) {
             return false;
         }
         for (String key : requestHeaders.keySet()) {
@@ -358,6 +378,11 @@ final class RuffleRequestProxy {
         String lower = path.toLowerCase(Locale.US);
         if (lower.contains("/cgi-bin/") || lower.contains("/fcgi-bin/")) {
             return false;
+        }
+        if (avatarHost) {
+            // 头像 URL 形如 /avatar/{key}?key=0&ver={ver}（没有扩展名）；
+            // ver 会随换装变化，URL 本身就是版本号，可以安全缓存。
+            return lower.startsWith("/avatar/") || "/download".equals(lower);
         }
         if (lower.endsWith("/main.swf")) {
             // Ruffle 每次都会给 main.swf 带时间戳，缓存它只会不断堆积无用副本。
@@ -728,6 +753,21 @@ final class RuffleRequestProxy {
 
     static boolean isGameHost(String lowerHost) {
         return "17roco.qq.com".equals(lowerHost) || lowerHost.endsWith(".17roco.qq.com");
+    }
+
+    /** 系统内存紧张时释放内存缓存；磁盘缓存保留。 */
+    static void trimMemoryCache() {
+        ASSET_CACHE.evictAll();
+    }
+
+    /**
+     * 官方头像图床。当前 Global.xml 里 AVATAR_ROOT 指向
+     * roco-xxxxx.sh.gfp.tencent-cloud.com/avatar/{key}，旧地址是 roco.store.qq.com。
+     */
+    private static boolean isAvatarHost(String lowerHost) {
+        return lowerHost.endsWith(".gfp.tencent-cloud.com")
+                || "gfp.tencent-cloud.com".equals(lowerHost)
+                || "roco.store.qq.com".equals(lowerHost);
     }
 
     private static String safeHostPath(Uri uri) {

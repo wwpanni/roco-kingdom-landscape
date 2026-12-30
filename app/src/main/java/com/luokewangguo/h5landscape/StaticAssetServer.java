@@ -5,7 +5,6 @@ import android.content.res.AssetManager;
 import android.util.Log;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +35,7 @@ final class StaticAssetServer extends NanoHTTPD {
     public Response serve(IHTTPSession session) {
         String uri = session.getUri();
         if (uri == null || uri.isEmpty() || "/".equals(uri) || "/ruffle.html".equals(uri)) {
-            return serveAsset("ruffle.html", "text/html; charset=utf-8");
+            return serveAsset("ruffle.html", "text/html; charset=utf-8", "no-store");
         }
         if ("/runtime.json".equals(uri)) {
             byte[] bytes = state.buildRuntimeJson().getBytes(StandardCharsets.UTF_8);
@@ -59,7 +58,13 @@ final class StaticAssetServer extends NanoHTTPD {
             } else if (name.endsWith(".html")) {
                 mime = "text/html; charset=utf-8";
             }
-            return serveAsset("ruffle/" + name, mime);
+            // wasm 文件名带内容哈希，可以长期缓存；ruffle.js 文件名不带版本，
+            // 只缓存一小时，避免应用升级后命中旧脚本。
+            // 重载游戏时不必再从 assets 读一遍 14MB 的 wasm。
+            String cacheControl = name.endsWith(".wasm")
+                    ? "public, max-age=31536000, immutable"
+                    : "public, max-age=3600";
+            return serveAsset("ruffle/" + name, mime, cacheControl);
         }
         if ("/favicon.ico".equals(uri)) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "");
@@ -67,14 +72,25 @@ final class StaticAssetServer extends NanoHTTPD {
         return notFound();
     }
 
-    private Response serveAsset(String assetPath, String mime) {
-        try (InputStream input = assets.open(assetPath)) {
-            byte[] bytes = readAll(input);
-            Response response = newFixedLengthResponse(Response.Status.OK, mime,
-                    new ByteArrayInputStream(bytes), bytes.length);
-            response.addHeader("Cache-Control", "no-store");
+    private Response serveAsset(String assetPath, String mime, String cacheControl) {
+        InputStream input = null;
+        try {
+            input = assets.open(assetPath);
+            // 直接流式下发，避免把 14MB 的 wasm 完整读进 Java 堆再拷一遍。
+            Response response = newChunkedResponse(Response.Status.OK, mime, input);
+            response.addHeader("Cache-Control", cacheControl);
+            if (!"no-store".equals(cacheControl)) {
+                response.addHeader("X-Content-Type-Options", "nosniff");
+            }
             return response;
         } catch (IOException exception) {
+            if (input != null) {
+                try {
+                    input.close();
+                } catch (IOException ignored) {
+                    // 关闭失败无需处理。
+                }
+            }
             Log.w(TAG, "Unable to serve asset " + assetPath, exception);
             return notFound();
         }
@@ -84,13 +100,4 @@ final class StaticAssetServer extends NanoHTTPD {
         return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "not found");
     }
 
-    private static byte[] readAll(InputStream input) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        byte[] buffer = new byte[16 * 1024];
-        int read;
-        while ((read = input.read(buffer)) != -1) {
-            output.write(buffer, 0, read);
-        }
-        return output.toByteArray();
-    }
 }

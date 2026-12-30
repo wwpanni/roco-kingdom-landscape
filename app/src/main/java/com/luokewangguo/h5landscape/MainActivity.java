@@ -6,6 +6,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ComponentCallbacks2;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -93,6 +96,7 @@ public class MainActivity extends Activity {
     private static final long LOGIN_RECOVERY_PROMPT_DELAY_MS = 3000L;
     private static final int LOGIN_RETRY_CONNECTIONS = 2;
     private static final int MAX_AUTO_RELOADS = 10;
+    private static final int MAX_SESSION_RECOVERIES = 3;
     private static final int REQUEST_INSTALL_PERMISSION = 1002;
     private static final String[] TOKEN_KEYS = {"angel_uin", "angel_key", "skey", "pskey"};
     private static final Pattern MISSING_PROXY_PATTERN = Pattern.compile(
@@ -114,12 +118,17 @@ public class MainActivity extends Activity {
     private boolean fallbackPolling;
     private String watcherScript;
     private int autoReloadCount;
+    private int sessionRecoveryCount;
     private boolean pendingLearnReload;
 
     private Dialog menuDialog;
     private Dialog choiceDialog;
     private AlertDialog errorDialog;
     private AlertDialog loginRecoveryDialog;
+    private AlertDialog diagnosticsDialog;
+    private String diagnosticsJsText = "";
+    private String diagnosticsFullText = "";
+    private int livePixelBudget;
     private int loginDirConnections;
     private boolean loginZoneConnected;
     private boolean loginRecoveryCheckScheduled;
@@ -133,6 +142,23 @@ public class MainActivity extends Activity {
     private UpdateInfo pendingUpdateInfo;
     private ProgressBar updateProgressBar;
     private TextView updateProgressText;
+    private GpuMemoryWatchdog gpuWatchdog;
+    private final GpuMemoryWatchdog.Listener gpuListener =
+            new GpuMemoryWatchdog.Listener() {
+                @Override
+                public void onGpuHigh(int graphicsMb) {
+                    if (mainHandler != null) {
+                        mainHandler.post(() -> handleGpuHigh(graphicsMb));
+                    }
+                }
+
+                @Override
+                public void onGpuCritical(int graphicsMb) {
+                    if (mainHandler != null) {
+                        mainHandler.post(() -> handleGpuCritical(graphicsMb));
+                    }
+                }
+            };
 
     private final Runnable fallbackScanRunnable = new Runnable() {
         @Override
@@ -168,6 +194,15 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable diagnosticsRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (diagnosticsDialog != null && diagnosticsDialog.isShowing()) {
+                refreshDiagnostics();
+            }
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -176,6 +211,8 @@ public class MainActivity extends Activity {
         root = findViewById(R.id.root_container);
         state = new BridgeState(this);
         mainHandler = new Handler(Looper.getMainLooper());
+        CrashHistory.evaluateOnStart(this, state);
+        gpuWatchdog = new GpuMemoryWatchdog(getApplicationContext(), gpuListener);
         watcherScript = readAsset("login_token_watcher.js");
         loadAppVersion();
         updateManager = new UpdateManager(this);
@@ -191,6 +228,7 @@ public class MainActivity extends Activity {
             state.log("使用已保存的登录会话，跳过 QQ 登录");
             mode = MODE_RUFFLE;
             autoReloadCount = 0;
+            sessionRecoveryCount = 0;
             createRuffleWebView();
         } else {
             showLogin();
@@ -385,6 +423,8 @@ public class MainActivity extends Activity {
         }
         if (ruffleWebView != null) {
             ruffleWebView.onResume();
+            resumeRuffleGame();
+            startGpuWatchdog();
         }
         applyImmersiveMode();
     }
@@ -395,10 +435,33 @@ public class MainActivity extends Activity {
             loginWebView.onPause();
         }
         if (ruffleWebView != null) {
-            ruffleWebView.onPause();
+            if (state.isBackgroundKeepAlive()) {
+                // “保持连接”模式：游戏逻辑继续跑，只静音并停掉显存轮询，省一点电。
+                muteRuffleForBackground();
+            } else {
+                pauseRuffleGame();
+                ruffleWebView.onPause();
+            }
         }
+        stopGpuWatchdog();
         CookieManager.getInstance().flush();
         super.onPause();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            RuffleRequestProxy.trimMemoryCache();
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            if (loginWebView != null) {
+                loginWebView.clearCache(false);
+            }
+            if (ruffleWebView != null) {
+                ruffleWebView.clearCache(false);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- login
@@ -411,8 +474,10 @@ public class MainActivity extends Activity {
         cancelLoginPolling();
         pendingLearnReload = false;
         autoReloadCount = 0;
+        sessionRecoveryCount = 0;
         fallbackPolling = false;
         switching = true;
+        stopGpuWatchdog();
 
         mode = MODE_LOGIN;
         state.clearTokens();
@@ -738,6 +803,7 @@ public class MainActivity extends Activity {
         fallbackPolling = false;
         pendingLearnReload = false;
         autoReloadCount = 0;
+        sessionRecoveryCount = 0;
         state.setTokens(tokens);
         mode = MODE_RUFFLE;
         dismissDialogs();
@@ -754,9 +820,9 @@ public class MainActivity extends Activity {
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     private void configureRuffleWebView(WebView webView) {
         applyCommonWebSettings(webView.getSettings(), false);
-        // 仓库兼容补丁通过拦截请求返回，禁用 WebView HTTP 缓存，
-        // 避免旧版 SpiritStorageApp.swf 仍从缓存里被加载。
-        webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+        // 游戏资源与仓库补丁都由 shouldInterceptRequest 兜底（响应带 no-store），
+        // 这里放开 WebView 缓存，让本地 ruffle.js / wasm 在重载时直接命中磁盘缓存。
+        webView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
         webView.setBackgroundColor(Color.BLACK);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);
@@ -790,6 +856,7 @@ public class MainActivity extends Activity {
             return;
         }
         ruffleWebView = webView;
+        livePixelBudget = state.getPixelBudget();
         configureRuffleWebView(webView);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -797,6 +864,94 @@ public class MainActivity extends Activity {
         String url = "http://127.0.0.1:" + httpPort + "/ruffle.html?t=" + System.currentTimeMillis();
         state.log("加载 Ruffle 页面: http://127.0.0.1:" + httpPort + "/ruffle.html");
         webView.loadUrl(url);
+        startGpuWatchdog();
+    }
+
+    private void startGpuWatchdog() {
+        if (gpuWatchdog != null && !destroyed && mode == MODE_RUFFLE
+                && ruffleWebView != null) {
+            gpuWatchdog.start();
+        }
+    }
+
+    private void stopGpuWatchdog() {
+        if (gpuWatchdog != null) {
+            gpuWatchdog.stop();
+        }
+    }
+
+    private void pauseRuffleGame() {
+        if (ruffleWebView == null || destroyed) {
+            return;
+        }
+        ruffleWebView.evaluateJavascript(
+                "(function(){try{if(window.__rocoPauseGame)window.__rocoPauseGame();}catch(e){}})();",
+                null);
+    }
+
+    private void resumeRuffleGame() {
+        if (ruffleWebView == null || destroyed) {
+            return;
+        }
+        ruffleWebView.evaluateJavascript(
+                "(function(){try{if(window.__rocoUnmuteForBackground)"
+                        + "window.__rocoUnmuteForBackground();"
+                        + "if(window.__rocoResumeGame)window.__rocoResumeGame();"
+                        + "}catch(e){}})();",
+                null);
+    }
+
+    private void muteRuffleForBackground() {
+        if (ruffleWebView == null || destroyed) {
+            return;
+        }
+        ruffleWebView.evaluateJavascript(
+                "(function(){try{if(window.__rocoMuteForBackground)"
+                        + "window.__rocoMuteForBackground();}catch(e){}})();",
+                null);
+    }
+
+    private void applyPixelBudgetLive() {
+        if (ruffleWebView == null || destroyed) {
+            return;
+        }
+        int budget = livePixelBudget;
+        ruffleWebView.evaluateJavascript(
+                "(function(){try{if(window.__rocoSetPixelBudget)"
+                        + "window.__rocoSetPixelBudget(" + budget + ");}catch(e){}})();",
+                null);
+    }
+
+    private void handleGpuHigh(int graphicsMb) {
+        if (destroyed || mode != MODE_RUFFLE || ruffleWebView == null) {
+            return;
+        }
+        if (!(livePixelBudget > 210000)) {
+            state.log("显存占用 " + graphicsMb + "MB 偏高，本次会话画质已在最低保护档");
+            return;
+        }
+        // 只在本次会话内临时降分辨率，不写入持久画质档位，避免误判把画质永久拉低。
+        livePixelBudget = Math.max(210000, (int) (livePixelBudget * 0.8));
+        applyPixelBudgetLive();
+        state.log("显存占用 " + graphicsMb + "MB 偏高，本次会话临时降低分辨率到 "
+                + livePixelBudget + " 像素");
+    }
+
+    private void handleGpuCritical(int graphicsMb) {
+        if (destroyed || mode != MODE_RUFFLE || ruffleWebView == null) {
+            return;
+        }
+        if (sessionRecoveryCount >= MAX_SESSION_RECOVERIES) {
+            state.log("显存占用 " + graphicsMb + "MB 过高，但自动恢复次数已达上限");
+            return;
+        }
+        sessionRecoveryCount++;
+        state.recordGpuPressure();
+        livePixelBudget = state.getPixelBudget();
+        state.log("显存占用 " + graphicsMb + "MB 过高，自动降低画质并重载释放纹理（恢复 "
+                + sessionRecoveryCount + "/" + MAX_SESSION_RECOVERIES + "）");
+        Toast.makeText(this, R.string.gpu_recovery_toast, Toast.LENGTH_LONG).show();
+        recreateRuffleWebView();
     }
 
     private void recreateRuffleWebView() {
@@ -819,6 +974,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void onConsole(final String level, final String text) {
             runOnUiThread(() -> handleRuffleConsole(text));
+        }
+
+        @JavascriptInterface
+        public void onRendererFailure(final String reason) {
+            runOnUiThread(() -> handleRendererFailure(reason));
         }
     }
 
@@ -891,21 +1051,113 @@ public class MainActivity extends Activity {
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             if (view == ruffleWebView) {
-                state.log("Ruffle WebView 渲染进程退出");
-                showErrorDialog(getString(R.string.error_title),
-                        "Ruffle 页面进程退出，点击重试重新加载。", () -> {
-                            if (!destroyed && mode == MODE_RUFFLE) {
-                                recreateRuffleWebView();
-                            }
-                        });
+                if (mainHandler != null) {
+                    mainHandler.post(() -> handleRuffleRenderProcessGone());
+                }
             }
             return true;
+        }
+    }
+
+    private void handleRuffleRenderProcessGone() {
+        if (destroyed || mode != MODE_RUFFLE) {
+            return;
+        }
+        state.log("Ruffle WebView 渲染进程退出");
+        state.recordRendererProcessGone();
+        if (sessionRecoveryCount >= MAX_SESSION_RECOVERIES) {
+            state.log("自动恢复次数已达上限(" + MAX_SESSION_RECOVERIES + ")，请手动重新加载");
+            WebView dead = ruffleWebView;
+            ruffleWebView = null;
+            destroyWebView(dead);
+            showErrorDialog(getString(R.string.error_title),
+                    getString(R.string.ruffle_recovery_failed), () -> {
+                        if (!destroyed && mode == MODE_RUFFLE) {
+                            sessionRecoveryCount = 0;
+                            recreateRuffleWebView();
+                        }
+                    });
+            return;
+        }
+        sessionRecoveryCount++;
+        Toast.makeText(this, R.string.renderer_recovery_toast, Toast.LENGTH_LONG).show();
+        recreateRuffleWebView();
+    }
+
+    private void handleRendererFailure(String reason) {
+        if (destroyed || mode != MODE_RUFFLE || ruffleWebView == null) {
+            return;
+        }
+        if (reason == null || !reason.contains("context-lost")) {
+            return;
+        }
+        state.log("WebGL 渲染上下文丢失且未恢复");
+        state.recordContextLoss();
+        if (sessionRecoveryCount >= MAX_SESSION_RECOVERIES) {
+            state.log("自动恢复次数已达上限(" + MAX_SESSION_RECOVERIES + ")，请手动重新加载");
+            showErrorDialog(getString(R.string.error_title),
+                    getString(R.string.ruffle_recovery_failed), () -> {
+                        if (!destroyed && mode == MODE_RUFFLE) {
+                            sessionRecoveryCount = 0;
+                            recreateRuffleWebView();
+                        }
+                    });
+            return;
+        }
+        sessionRecoveryCount++;
+        Toast.makeText(this, R.string.renderer_recovery_toast, Toast.LENGTH_LONG).show();
+        recreateRuffleWebView();
+    }
+
+    private void handleReportedRenderer(String name) {
+        if (name == null || name.isEmpty()) {
+            return;
+        }
+        state.setLastUsedRenderer(name);
+        String lower = name.toLowerCase(Locale.US);
+        int actualTier;
+        if (lower.contains("canvas")) {
+            actualTier = 2;
+        } else if (lower.startsWith("wgpu") || lower.contains("webgpu")) {
+            actualTier = 0;
+        } else if (lower.contains("webgl")) {
+            actualTier = 1;
+        } else {
+            return;
+        }
+        if (actualTier > state.getRendererTier()) {
+            state.setRendererTier(actualTier);
+            state.log("实际渲染方式 " + name + "，下次启动使用兼容渲染档位 " + actualTier);
+        }
+        if (diagnosticsDialog != null && diagnosticsDialog.isShowing()) {
+            refreshDiagnostics();
         }
     }
 
     private void handleRuffleConsole(String text) {
         if (destroyed || mode != MODE_RUFFLE || text == null) {
             return;
+        }
+        int perfIndex = text.indexOf("ROCO_PERF");
+        if (perfIndex >= 0) {
+            // 真机性能诊断：渲染后端、画布尺寸、帧耗时等。
+            String perf = text.substring(perfIndex);
+            for (int start = 0; start < perf.length(); start += 600) {
+                state.log(perf.substring(start, Math.min(perf.length(), start + 600)));
+            }
+        }
+        int rendererIndex = text.indexOf("ROCO_RENDERER ");
+        if (rendererIndex >= 0) {
+            String name = text.substring(rendererIndex + "ROCO_RENDERER ".length()).trim();
+            int end = name.length();
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                if (c == ' ' || c == '\n' || c == '\r') {
+                    end = i;
+                    break;
+                }
+            }
+            handleReportedRenderer(name.substring(0, end));
         }
         Matcher matcher = MISSING_PROXY_PATTERN.matcher(text);
         if (matcher.find()) {
@@ -970,6 +1222,8 @@ public class MainActivity extends Activity {
     private static final int ACTION_CHOOSE_DISPLAY = 6;
     private static final int ACTION_CHOOSE_RENDER = 7;
     private static final int ACTION_EXIT = 8;
+    private static final int ACTION_DIAGNOSTICS = 9;
+    private static final int ACTION_CHOOSE_BACKGROUND = 10;
 
     private void showMenu() {
         if (destroyed) {
@@ -1020,12 +1274,18 @@ public class MainActivity extends Activity {
             addMenuAction(primaryRows, getString(R.string.menu_render_title),
                     getString(renderLabelResId(state.getRenderLevel())),
                     ACTION_CHOOSE_RENDER, false);
+            addMenuAction(primaryRows, getString(R.string.menu_background_title),
+                    getString(state.isBackgroundKeepAlive()
+                            ? R.string.background_keep : R.string.background_pause),
+                    ACTION_CHOOSE_BACKGROUND, false);
             addMenuAction(secondaryRows, getString(R.string.menu_reload_ruffle), null,
                     ACTION_RELOAD_RUFFLE, false);
         } else {
             addMenuAction(secondaryRows, getString(R.string.menu_reload_login), null,
                     ACTION_RELOAD_LOGIN, false);
         }
+        addMenuAction(secondaryRows, getString(R.string.menu_diagnostics), null,
+                ACTION_DIAGNOSTICS, false);
         addMenuAction(secondaryRows, getString(R.string.menu_relogin), null,
                 ACTION_RELOGIN, false);
         addMenuAction(secondaryRows, getString(R.string.menu_exit), null,
@@ -1101,6 +1361,7 @@ public class MainActivity extends Activity {
                 break;
             case ACTION_RELOAD_RUFFLE:
                 autoReloadCount = 0;
+                sessionRecoveryCount = 0;
                 recreateRuffleWebView();
                 break;
             case ACTION_RELOAD_LOGIN:
@@ -1116,6 +1377,12 @@ public class MainActivity extends Activity {
                 break;
             case ACTION_CHOOSE_RENDER:
                 showRenderModeDialog();
+                break;
+            case ACTION_DIAGNOSTICS:
+                showDiagnosticsDialog();
+                break;
+            case ACTION_CHOOSE_BACKGROUND:
+                showBackgroundModeDialog();
                 break;
             case ACTION_EXIT:
                 finish();
@@ -1282,6 +1549,176 @@ public class MainActivity extends Activity {
         showStyledDialog(dialog, content, 620);
     }
 
+    private void showBackgroundModeDialog() {
+        boolean keep = state.isBackgroundKeepAlive();
+        showChoiceDialog(
+                getString(R.string.background_title),
+                getString(R.string.choice_background_subtitle),
+                new String[]{
+                        getString(R.string.background_pause),
+                        getString(R.string.background_keep)
+                },
+                new String[]{
+                        getString(R.string.choice_background_pause_desc),
+                        getString(R.string.choice_background_keep_desc)
+                },
+                keep ? 1 : 0,
+                index -> {
+                    boolean nextKeep = index == 1;
+                    if (nextKeep == state.isBackgroundKeepAlive()) {
+                        return;
+                    }
+                    state.setBackgroundKeepAlive(nextKeep);
+                    Toast.makeText(this, getString(R.string.background_switched,
+                            getString(nextKeep
+                                    ? R.string.background_keep : R.string.background_pause)),
+                            Toast.LENGTH_LONG).show();
+                });
+    }
+
+    private void showDiagnosticsDialog() {
+        dismissDiagnosticsDialog();
+        diagnosticsJsText = "";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.diagnostics_title)
+                .setMessage(buildDiagnosticsText())
+                .setPositiveButton(R.string.diagnostics_copy,
+                        (d, which) -> copyDiagnosticsText())
+                .setNeutralButton(R.string.diagnostics_reset_auto,
+                        (d, which) -> resetAutomaticQualityFromDialog())
+                .setNegativeButton(R.string.close, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (diagnosticsDialog == d) {
+                diagnosticsDialog = null;
+            }
+            if (mainHandler != null) {
+                mainHandler.removeCallbacks(diagnosticsRefreshRunnable);
+            }
+        });
+        diagnosticsDialog = dialog;
+        dialog.show();
+        refreshDiagnostics();
+    }
+
+    private String buildDiagnosticsText() {
+        StringBuilder builder = new StringBuilder();
+        builder.append("版本：").append(currentVersionName).append('\n');
+        builder.append("渲染方式：").append(state.getRendererName());
+        String used = state.getLastUsedRenderer();
+        if (used != null && !used.isEmpty()) {
+            builder.append("（实际：").append(used).append("）");
+        }
+        builder.append('\n');
+        builder.append("自动画质档位：").append(state.getPixelLevel())
+                .append("/5（像素预算 ").append(state.getPixelBudget()).append("）\n");
+        builder.append("清晰度：").append(getString(renderLabelResId(state.getRenderLevel())))
+                .append("（DPR 上限 ")
+                .append(String.format(Locale.US, "%.1f", state.getDprCap()))
+                .append("）\n");
+        builder.append("画面：").append(getString(state.isFitDisplayMode()
+                ? R.string.display_fit : R.string.display_stretch)).append('\n');
+        builder.append("后台运行：").append(getString(state.isBackgroundKeepAlive()
+                ? R.string.background_keep : R.string.background_pause)).append('\n');
+        int graphicsMb = GpuMemoryWatchdog.readGraphicsMb(this);
+        builder.append("显存占用：")
+                .append(graphicsMb > 0 ? graphicsMb + " MB" : "读取不到").append('\n');
+        try {
+            PackageInfo webViewPackage = WebViewCompat.getCurrentWebViewPackage(this);
+            if (webViewPackage != null) {
+                builder.append("WebView：").append(webViewPackage.versionName).append('\n');
+            }
+        } catch (Exception ignored) {
+            // 诊断信息读取失败不影响游戏。
+        }
+        builder.append("自动恢复次数：").append(sessionRecoveryCount)
+                .append('/').append(MAX_SESSION_RECOVERIES).append('\n');
+        builder.append('\n').append(diagnosticsJsText.isEmpty()
+                ? "实时数据读取中…" : diagnosticsJsText);
+        return builder.toString();
+    }
+
+    private void refreshDiagnostics() {
+        if (diagnosticsDialog == null || !diagnosticsDialog.isShowing()) {
+            return;
+        }
+        diagnosticsFullText = buildDiagnosticsText();
+        diagnosticsDialog.setMessage(diagnosticsFullText);
+        if (ruffleWebView != null && !destroyed) {
+            ruffleWebView.evaluateJavascript(
+                    "(function(){try{return typeof window.__rocoDiagnostics==='function'"
+                            + "?window.__rocoDiagnostics():'游戏页面尚未就绪';}"
+                            + "catch(e){return '读取诊断失败: '+e;}})();",
+                    value -> {
+                        if (diagnosticsDialog == null || !diagnosticsDialog.isShowing()) {
+                            return;
+                        }
+                        diagnosticsJsText = decodeJavascriptString(value,
+                                "游戏页面尚未就绪");
+                        diagnosticsFullText = buildDiagnosticsText();
+                        diagnosticsDialog.setMessage(diagnosticsFullText);
+                    });
+        } else {
+            diagnosticsJsText = "游戏页面未运行";
+            diagnosticsFullText = buildDiagnosticsText();
+            diagnosticsDialog.setMessage(diagnosticsFullText);
+        }
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(diagnosticsRefreshRunnable);
+            mainHandler.postDelayed(diagnosticsRefreshRunnable, 2000L);
+        }
+    }
+
+    private static String decodeJavascriptString(String value, String fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            Object decoded = new JSONTokener(value).nextValue();
+            if (decoded instanceof String) {
+                return (String) decoded;
+            }
+            return value;
+        } catch (Exception exception) {
+            return fallback;
+        }
+    }
+
+    private void copyDiagnosticsText() {
+        diagnosticsFullText = buildDiagnosticsText();
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(
+                    Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                        "洛克王国诊断信息", diagnosticsFullText));
+                Toast.makeText(this, R.string.diagnostics_copied, Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception exception) {
+            Toast.makeText(this, R.string.diagnostics_copy_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void resetAutomaticQualityFromDialog() {
+        state.resetAutomaticQuality();
+        livePixelBudget = state.getPixelBudget();
+        applyPixelBudgetLive();
+        diagnosticsJsText = "";
+        refreshDiagnostics();
+        Toast.makeText(this, R.string.diagnostics_reset_done, Toast.LENGTH_LONG).show();
+    }
+
+    private void dismissDiagnosticsDialog() {
+        AlertDialog dialog = diagnosticsDialog;
+        diagnosticsDialog = null;
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(diagnosticsRefreshRunnable);
+        }
+        if (dialog != null) {
+            dialog.dismiss();
+        }
+    }
+
     private void showErrorDialog(String title, String message, Runnable retry) {
         dismissErrorDialog();
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
@@ -1330,6 +1767,7 @@ public class MainActivity extends Activity {
         dismissChoiceDialog();
         dismissErrorDialog();
         dismissLoginRecoveryDialog();
+        dismissDiagnosticsDialog();
     }
 
     // ---------------------------------------------------------------- updates
@@ -1771,6 +2209,10 @@ public class MainActivity extends Activity {
         }
         dismissUpdateDialogs();
         dismissDialogs();
+        stopGpuWatchdog();
+        if (state != null && isFinishing()) {
+            state.setRunActive(false);
+        }
         WebView oldLogin = loginWebView;
         loginWebView = null;
         destroyWebView(oldLogin);

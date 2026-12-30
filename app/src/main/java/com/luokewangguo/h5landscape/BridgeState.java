@@ -36,6 +36,19 @@ final class BridgeState {
     private static final String RENDER_BALANCED = "balanced";
     private static final String RENDER_PERFORMANCE = "performance";
     private static final String RENDER_HIGH = "high";
+    private static final String KEY_PIXEL_LEVEL = "stability_pixel_level_v1";
+    private static final String KEY_RENDERER_TIER = "stability_renderer_tier_v1";
+    private static final String KEY_GOOD_RUNS = "stability_good_runs_v1";
+    private static final String KEY_RUN_ACTIVE = "stability_run_active_v1";
+    private static final String KEY_LAST_EXIT_TS = "stability_last_exit_ts_v1";
+    private static final String KEY_CRASH_STREAK = "stability_crash_streak_v1";
+    private static final String KEY_BACKGROUND_MODE = "background_mode";
+    private static final String BACKGROUND_PAUSE = "pause";
+    private static final String BACKGROUND_KEEP = "keep";
+    // 0=最高画质（121 万像素），5=最低保护档（21 万像素）。
+    private static final int[] PIXEL_BUDGETS =
+            {1210000, 900000, 660000, 460000, 320000, 210000};
+    private static final String[] RENDERER_NAMES = {"wgpu-webgl", "webgl", "canvas"};
     private static final int PRESEED_ZONE_COUNT = 200;
     private static final int PRESEED_ZONE_PORT = 443;
     private static final Pattern ZONE_HOST_PATTERN =
@@ -47,6 +60,8 @@ final class BridgeState {
     private final LinkedHashMap<String, Integer> mappings = new LinkedHashMap<>();
     private JSONObject tokens = new JSONObject();
     private int wsPort;
+    private int rendererEventCount;
+    private String lastUsedRenderer = "";
 
     BridgeState(Context context) {
         appContext = context.getApplicationContext();
@@ -256,7 +271,7 @@ final class BridgeState {
 
     String getDisplayMode() {
         synchronized (lock) {
-            return preferences.getString(KEY_DISPLAY_MODE, DISPLAY_STRETCH);
+            return preferences.getString(KEY_DISPLAY_MODE, DISPLAY_FIT);
         }
     }
 
@@ -312,6 +327,219 @@ final class BridgeState {
         return 1.5f;
     }
 
+    // ------------------------------------------------------------ 稳定性 / 自动画质
+
+    int getPixelLevel() {
+        synchronized (lock) {
+            return pixelLevelLocked();
+        }
+    }
+
+    int getPixelBudget() {
+        synchronized (lock) {
+            return PIXEL_BUDGETS[pixelLevelLocked()];
+        }
+    }
+
+    int getRendererTier() {
+        synchronized (lock) {
+            return rendererTierLocked();
+        }
+    }
+
+    String getRendererName() {
+        synchronized (lock) {
+            return RENDERER_NAMES[rendererTierLocked()];
+        }
+    }
+
+    void setRendererTier(int tier) {
+        synchronized (lock) {
+            int clamped = Math.max(0, Math.min(RENDERER_NAMES.length - 1, tier));
+            preferences.edit().putInt(KEY_RENDERER_TIER, clamped).commit();
+        }
+    }
+
+    String getLastUsedRenderer() {
+        synchronized (lock) {
+            return lastUsedRenderer;
+        }
+    }
+
+    void setLastUsedRenderer(String name) {
+        synchronized (lock) {
+            lastUsedRenderer = name == null ? "" : name;
+        }
+    }
+
+    int getGoodRuns() {
+        synchronized (lock) {
+            return preferences.getInt(KEY_GOOD_RUNS, 0);
+        }
+    }
+
+    boolean isBackgroundKeepAlive() {
+        synchronized (lock) {
+            return BACKGROUND_KEEP.equals(
+                    preferences.getString(KEY_BACKGROUND_MODE, BACKGROUND_KEEP));
+        }
+    }
+
+    void setBackgroundKeepAlive(boolean keep) {
+        synchronized (lock) {
+            preferences.edit().putString(KEY_BACKGROUND_MODE,
+                    keep ? BACKGROUND_KEEP : BACKGROUND_PAUSE).commit();
+        }
+    }
+
+    boolean isRunActive() {
+        synchronized (lock) {
+            return preferences.getBoolean(KEY_RUN_ACTIVE, false);
+        }
+    }
+
+    void setRunActive(boolean active) {
+        synchronized (lock) {
+            preferences.edit().putBoolean(KEY_RUN_ACTIVE, active).commit();
+        }
+    }
+
+    long getLastExitTimestamp() {
+        synchronized (lock) {
+            return preferences.getLong(KEY_LAST_EXIT_TS, 0L);
+        }
+    }
+
+    void setLastExitTimestamp(long timestamp) {
+        synchronized (lock) {
+            preferences.edit().putLong(KEY_LAST_EXIT_TS, timestamp).commit();
+        }
+    }
+
+    /** 一次正常启动（非崩溃）：连续两次正常启动后自动回升一档画质。 */
+    void recordCleanRun() {
+        synchronized (lock) {
+            int goodRuns = preferences.getInt(KEY_GOOD_RUNS, 0) + 1;
+            int level = pixelLevelLocked();
+            SharedPreferences.Editor editor = preferences.edit();
+            editor.putInt(KEY_CRASH_STREAK, 0);
+            if (goodRuns >= 2 && level > 0) {
+                level--;
+                goodRuns = 0;
+                editor.putInt(KEY_PIXEL_LEVEL, level);
+            }
+            editor.putInt(KEY_GOOD_RUNS, goodRuns);
+            editor.commit();
+        }
+    }
+
+    /** 一次崩溃：降低一档画质；连续两次崩溃再降一档渲染方式。 */
+    void recordCrash() {
+        synchronized (lock) {
+            int level = pixelLevelLocked();
+            int tier = rendererTierLocked();
+            int crashStreak = preferences.getInt(KEY_CRASH_STREAK, 0) + 1;
+            SharedPreferences.Editor editor = preferences.edit();
+            if (level < PIXEL_BUDGETS.length - 1) {
+                editor.putInt(KEY_PIXEL_LEVEL, level + 1);
+            }
+            editor.putInt(KEY_GOOD_RUNS, 0);
+            if (crashStreak >= 2 && tier < RENDERER_NAMES.length - 1) {
+                editor.putInt(KEY_RENDERER_TIER, tier + 1);
+                crashStreak = 0;
+            }
+            editor.putInt(KEY_CRASH_STREAK, crashStreak);
+            editor.commit();
+        }
+    }
+
+    /** WebGL 上下文丢失且没有恢复：立刻降低画质并切换一档渲染方式。 */
+    void recordContextLoss() {
+        synchronized (lock) {
+            int level = pixelLevelLocked();
+            int tier = rendererTierLocked();
+            SharedPreferences.Editor editor = preferences.edit();
+            if (level < PIXEL_BUDGETS.length - 1) {
+                editor.putInt(KEY_PIXEL_LEVEL, level + 1);
+            }
+            if (tier < RENDERER_NAMES.length - 1) {
+                editor.putInt(KEY_RENDERER_TIER, tier + 1);
+            }
+            editor.putInt(KEY_GOOD_RUNS, 0);
+            editor.putInt(KEY_CRASH_STREAK, 0);
+            editor.commit();
+        }
+    }
+
+    /** WebView 渲染进程退出：降一档画质，连续两次时再降渲染方式。 */
+    void recordRendererProcessGone() {
+        recordGpuEvent(true, true);
+    }
+
+    /** 显存偏高：只降画质，不切渲染方式。 */
+    void recordGpuPressure() {
+        synchronized (lock) {
+            int level = pixelLevelLocked();
+            SharedPreferences.Editor editor = preferences.edit();
+            if (level < PIXEL_BUDGETS.length - 1) {
+                editor.putInt(KEY_PIXEL_LEVEL, level + 1);
+            }
+            editor.putInt(KEY_GOOD_RUNS, 0);
+            editor.commit();
+        }
+    }
+
+    /** 显存过高需要重载：降画质，连续两次时再降渲染方式。 */
+    void recordGpuCritical() {
+        recordGpuEvent(true, true);
+    }
+
+    private void recordGpuEvent(boolean lowerQuality, boolean bumpEvent) {
+        synchronized (lock) {
+            int level = pixelLevelLocked();
+            SharedPreferences.Editor editor = preferences.edit();
+            if (lowerQuality && level < PIXEL_BUDGETS.length - 1) {
+                editor.putInt(KEY_PIXEL_LEVEL, level + 1);
+            }
+            editor.putInt(KEY_GOOD_RUNS, 0);
+            if (bumpEvent) {
+                rendererEventCount++;
+                if (rendererEventCount >= 2) {
+                    rendererEventCount = 0;
+                    int tier = rendererTierLocked();
+                    if (tier < RENDERER_NAMES.length - 1) {
+                        editor.putInt(KEY_RENDERER_TIER, tier + 1);
+                    }
+                }
+            }
+            editor.commit();
+        }
+    }
+
+    /** 恢复默认自动画质：清空自动降档与渲染方式记录。 */
+    void resetAutomaticQuality() {
+        synchronized (lock) {
+            rendererEventCount = 0;
+            lastUsedRenderer = "";
+            preferences.edit()
+                    .putInt(KEY_PIXEL_LEVEL, 0)
+                    .putInt(KEY_RENDERER_TIER, 0)
+                    .putInt(KEY_GOOD_RUNS, 0)
+                    .putInt(KEY_CRASH_STREAK, 0)
+                    .commit();
+        }
+    }
+
+    private int pixelLevelLocked() {
+        return Math.max(0, Math.min(PIXEL_BUDGETS.length - 1,
+                preferences.getInt(KEY_PIXEL_LEVEL, 0)));
+    }
+
+    private int rendererTierLocked() {
+        return Math.max(0, Math.min(RENDERER_NAMES.length - 1,
+                preferences.getInt(KEY_RENDERER_TIER, 0)));
+    }
+
     /**
      * 给本地 ruffle.html 读取的运行配置，包含登录令牌和 socketProxy 列表。
      * 只通过 127.0.0.1 本地页面提供，不写入磁盘。
@@ -324,6 +552,10 @@ final class BridgeState {
                 root.put("tokens", tokens);
                 root.put("displayMode", getDisplayMode());
                 root.put("dprCap", getDprCap());
+                root.put("pixelBudget", getPixelBudget());
+                root.put("renderer", getRendererName());
+                root.put("backgroundMode",
+                        isBackgroundKeepAlive() ? BACKGROUND_KEEP : BACKGROUND_PAUSE);
                 JSONArray proxies = new JSONArray();
                 for (Map.Entry<String, Integer> entry : mappings.entrySet()) {
                     String key = entry.getKey();

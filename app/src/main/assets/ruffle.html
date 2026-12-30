@@ -53,10 +53,6 @@
   // 只把 “Missing WebSocket proxy” 转给原生层用于补齐服务器映射，其余日志留在浏览器控制台。
   function send(level, args) {
     try {
-      var bridge = window.RocoRuffleBridge;
-      if (!bridge) {
-        return;
-      }
       var parts = [];
       for (var i = 0; i < args.length; i++) {
         var arg = args[i];
@@ -64,8 +60,17 @@
           : (arg && arg.stack ? arg.stack : String(arg)));
       }
       var text = parts.join(' ');
-      if (text.indexOf('Missing WebSocket proxy') >= 0) {
-        bridge.onConsole(level, text);
+      if (text.indexOf('New Ruffle instance created') >= 0
+          && text.indexOf('ROCO_PERF') < 0) {
+        window.__rocoRendererLog = text;
+      }
+      if (text.indexOf('Missing WebSocket proxy') >= 0
+          || text.indexOf('ROCO_PERF') >= 0
+          || text.indexOf('ROCO_RENDERER ') >= 0) {
+        var bridge = window.RocoRuffleBridge;
+        if (bridge) {
+          bridge.onConsole(level, text);
+        }
       }
     } catch (ignored) {
     }
@@ -77,6 +82,209 @@
       original.apply(console, arguments);
     };
   });
+})();
+(function () {
+  // 经典版 main.swf 的 SWF 头是 960x560 / 24fps（已解析确认）。
+  // Ruffle Web 每收到一个 requestAnimationFrame 就 tick 一次；在 60/120Hz 屏幕上
+  // 这会带来大量空转。把 rAF 统一节流到 24fps，同时钳制虚拟时间戳，避免切后台/
+  // 卡顿恢复时一次性补跑很多帧（那会让游戏卡住并发出时间错乱的数据包）。
+  var TARGET_FPS = 24;
+  var FRAME_MS = 1000 / TARGET_FPS;
+  var MAX_STEP_MS = 250;
+  var RESUME_GAP_MS = 800;
+
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var queue = new Map();
+  var seq = 0;
+  var acc = 0;
+  var virtualNow = 0;
+  var clockBase = 0;
+  var lastReal = 0;
+  var paused = false;
+  var ticks = 0;
+  var busyTotal = 0;
+  var recent = [];
+  var winStart = 0;
+  var winTicks = 0;
+  var winBusy = 0;
+
+  function dispatch(timestamp) {
+    var callbacks = [];
+    queue.forEach(function (callback) { callbacks.push(callback); });
+    queue.clear();
+    var start = performance.now();
+    for (var i = 0; i < callbacks.length; i++) {
+      callbacks[i](timestamp);
+    }
+    return performance.now() - start;
+  }
+
+  function pump(ts) {
+    nativeRaf(pump);
+    if (!lastReal) {
+      lastReal = ts;
+      winStart = performance.now();
+      return;
+    }
+    var raw = ts - lastReal;
+    lastReal = ts;
+
+    if (paused || (typeof document !== 'undefined' && document.hidden)) {
+      // 暂停/后台期间不推进虚拟时钟，恢复后只走正常的一帧。
+      acc = 0;
+      return;
+    }
+    if (!(raw >= 0)) {
+      raw = 0;
+    }
+    var step = raw;
+    if (raw > RESUME_GAP_MS) {
+      step = FRAME_MS;
+    } else if (raw > MAX_STEP_MS) {
+      step = MAX_STEP_MS;
+    }
+    virtualNow += step;
+    acc += step;
+    if (acc < FRAME_MS) {
+      return;
+    }
+    acc -= FRAME_MS;
+    if (acc > FRAME_MS * 4) {
+      acc = 0;
+    }
+
+    var busy = dispatch(virtualNow - clockBase);
+    ticks++;
+    busyTotal += busy;
+    winTicks++;
+    winBusy += busy;
+    var now = performance.now();
+    if (now - winStart >= 1000) {
+      var span = now - winStart;
+      recent.push({
+        fps: span > 0 ? (winTicks * 1000 / span) : 0,
+        busyMs: winTicks > 0 ? (winBusy / winTicks) : 0
+      });
+      if (recent.length > 5) {
+        recent.shift();
+      }
+      winStart = now;
+      winTicks = 0;
+      winBusy = 0;
+    }
+  }
+
+  window.requestAnimationFrame = function (callback) {
+    var id = ++seq;
+    queue.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    queue.delete(id);
+  };
+  window.__rocoNativeRaf = nativeRaf;
+  window.__rocoResetClock = function () {
+    clockBase = virtualNow;
+    acc = 0;
+  };
+  window.__rocoSetPaused = function (value) {
+    paused = !!value;
+    acc = 0;
+  };
+  window.__rocoClock = function () {
+    return {
+      targetFps: TARGET_FPS,
+      ticks: ticks,
+      avgBusyMs: ticks > 0 ? +(busyTotal / ticks).toFixed(2) : 0,
+      recent: recent.slice(),
+      paused: paused,
+      hidden: !!(typeof document !== 'undefined' && document.hidden)
+    };
+  };
+  nativeRaf(pump);
+})();
+(function () {
+  // Canvas 设备字体渲染器（为中文而启用）在测量文字时非常重：
+  // Ruffle 对相邻字符对做 kerning，每对调用 3 次 measureText，而且每次排版都会重算。
+  // 这里对短字符串的 measureText 结果做记忆化，返回值是只读快照，排版结果完全一致。
+  var MAX_ENTRIES = 4096;
+  var MAX_LEN = 8;
+  var cache = new Map();
+  var hits = 0;
+  var miss = 0;
+  var pass = 0;
+
+  function wrap(proto) {
+    if (!proto || typeof proto.measureText !== 'function') {
+      return false;
+    }
+    if (proto.__rocoMeasurePatched) {
+      return true;
+    }
+    var original = proto.measureText;
+    proto.measureText = function (text) {
+      var value;
+      var font;
+      try {
+        value = typeof text === 'string' ? text : String(text);
+        if (!value || value.length > MAX_LEN) {
+          pass++;
+          return original.call(this, text);
+        }
+        font = this.font;
+      } catch (ignored) {
+        return original.call(this, text);
+      }
+      var key = font + '\u0001' + value;
+      var cached = cache.get(key);
+      if (cached !== undefined) {
+        hits++;
+        return cached;
+      }
+      var metrics = original.call(this, text);
+      miss++;
+      if (cache.size >= MAX_ENTRIES) {
+        cache.clear();
+      }
+      cache.set(key, metrics);
+      return metrics;
+    };
+    proto.__rocoMeasurePatched = true;
+    return true;
+  }
+
+  var patched = [];
+  try {
+    if (window.OffscreenCanvasRenderingContext2D
+        && wrap(window.OffscreenCanvasRenderingContext2D.prototype)) {
+      patched.push('offscreen');
+    }
+  } catch (ignored) {
+  }
+  try {
+    if (window.CanvasRenderingContext2D
+        && wrap(window.CanvasRenderingContext2D.prototype)) {
+      patched.push('canvas');
+    }
+  } catch (ignored) {
+  }
+  try {
+    if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+      document.fonts.ready.then(function () { cache.clear(); });
+    }
+  } catch (ignored) {
+  }
+  window.__rocoTextStats = function () {
+    var total = hits + miss;
+    return {
+      patched: patched.join('+') || 'none',
+      entries: cache.size,
+      hits: hits,
+      miss: miss,
+      pass: pass,
+      hitRate: total > 0 ? +(hits / total).toFixed(3) : 0
+    };
+  };
 })();
 (function () {
   var fallback = document.getElementById('fallback');
@@ -109,10 +317,23 @@
       if (!(dprCap > 0)) {
         dprCap = 1.5;
       }
+      // 平板/折叠屏/分屏时画布面积会非常大：给实际渲染像素加一个总预算，
+      // 清晰度档位只作为“上限”。手机横屏一般只有 ~30 万 CSS 像素，不会触发。
+      var MAX_CANVAS_PIXELS = Number(cfg.pixelBudget);
+      if (!(MAX_CANVAS_PIXELS > 0)) {
+        MAX_CANVAS_PIXELS = 1200000;
+      }
+      var renderedCssArea = 0;
+      function pixelBudgetCap() {
+        if (!(renderedCssArea > 0)) {
+          return Infinity;
+        }
+        return Math.sqrt(MAX_CANVAS_PIXELS / renderedCssArea);
+      }
       try {
         Object.defineProperty(window, 'devicePixelRatio', {
           configurable: true,
-          get: function () { return Math.min(realDpr, dprCap); }
+          get: function () { return Math.min(realDpr, dprCap, pixelBudgetCap()); }
         });
       } catch (ignored) {
       }
@@ -121,6 +342,21 @@
         if (value > 0) {
           dprCap = value;
         }
+      };
+      window.__rocoSetPixelBudget = function (value) {
+        var next = Number(value);
+        if (next > 0) {
+          MAX_CANVAS_PIXELS = next;
+        }
+      };
+      window.__rocoDprInfo = function () {
+        return {
+          real: realDpr,
+          cap: dprCap,
+          budget: MAX_CANVAS_PIXELS,
+          budgetCap: pixelBudgetCap(),
+          effective: Math.min(realDpr, dprCap, pixelBudgetCap())
+        };
       };
 
       // 经典版 main.swf 会自己把 Stage.align 设成左上角（TL），且把 scaleMode 设成 showAll。
@@ -135,11 +371,12 @@
         if (!stageWrap) {
           return;
         }
+        var viewportWidth = window.innerWidth || 960;
+        var viewportHeight = window.innerHeight || 560;
+        var width = viewportWidth;
+        var height = viewportHeight;
         if (fitMode) {
-          var viewportWidth = window.innerWidth || 960;
-          var viewportHeight = window.innerHeight || 560;
-          var width = viewportWidth;
-          var height = width / stageRatio;
+          height = width / stageRatio;
           if (height > viewportHeight) {
             height = viewportHeight;
             width = height * stageRatio;
@@ -150,6 +387,7 @@
           stageWrap.style.width = '100%';
           stageWrap.style.height = '100%';
         }
+        renderedCssArea = Math.max(0, width * height);
       }
 
       applyStageLayout();
@@ -159,9 +397,7 @@
         window.dispatchEvent(new Event('resize'));
       };
       window.addEventListener('resize', function () {
-        if (fitMode) {
-          applyStageLayout();
-        }
+        applyStageLayout();
       });
 
       window.RufflePlayer = window.RufflePlayer || {};
@@ -176,6 +412,14 @@
         letterbox: 'on',
         contextMenu: 'off',
         quality: 'low',
+        // 经典版 main.swf 头部是 24fps，显式指定可避免不同刷新率设备上的节奏偏差。
+        frameRate: 24,
+        // 官网嵌入本身是 wmode=opaque；比默认 window 少一条 alpha 合成通路，省 GPU。
+        wmode: 'opaque',
+        // 默认 wgpu-webgl；显卡异常/连续闪退后原生层会下发 webgl 或 canvas 降级档。
+        preferredRenderer: cfg.renderer || 'wgpu-webgl',
+        // 切后台时是否继续推进游戏逻辑（保持连接模式）。默认省电：暂停。
+        backgroundExecutionMode: cfg.backgroundMode === 'keep' ? 'mainThread' : 'none',
         logLevel: 'warn',
         forceAlign: true,
         forceScale: true,
@@ -283,6 +527,44 @@
     }
   }
 
+  // WebGL 上下文丢失且 2.5 秒都没恢复：通知原生层降低渲染方式并重载页面。
+  function watchGpuContext(player) {
+    try {
+      var shadow = player.shadowRoot;
+      if (!shadow) {
+        return;
+      }
+      var lostTimer = 0;
+      var reported = false;
+      shadow.addEventListener('webglcontextlost', function () {
+        if (lostTimer) {
+          clearTimeout(lostTimer);
+        }
+        lostTimer = setTimeout(function () {
+          lostTimer = 0;
+          if (reported) {
+            return;
+          }
+          reported = true;
+          try {
+            var bridge = window.RocoRuffleBridge;
+            if (bridge && bridge.onRendererFailure) {
+              bridge.onRendererFailure('context-lost');
+            }
+          } catch (ignored) {
+          }
+        }, 2500);
+      }, true);
+      shadow.addEventListener('webglcontextrestored', function () {
+        if (lostTimer) {
+          clearTimeout(lostTimer);
+          lostTimer = 0;
+        }
+      }, true);
+    } catch (ignored) {
+    }
+  }
+
   function startRuffle(cfg) {
     try {
       var tokens = cfg.tokens || {};
@@ -291,12 +573,162 @@
       document.getElementById('stage-wrap').appendChild(player);
       keepTouchHoverAfterTap(player);
       limitTouchTapRate(player);
+      watchGpuContext(player);
       hideRuffleModal(player);
       setTimeout(function () { hideRuffleModal(player); }, 1200);
       setTimeout(function () { hideRuffleModal(player); }, 3500);
 
       var rp = player.ruffle();
-      rp.load({
+      window.__rocoPlayer = rp;
+      var savedVolume = -1;
+      window.__rocoMuteForBackground = function () {
+        try {
+          if (rp && typeof rp.volume === 'number') {
+            if (savedVolume < 0) {
+              savedVolume = rp.volume;
+            }
+            rp.volume = 0;
+          }
+        } catch (ignored) {
+        }
+      };
+      window.__rocoUnmuteForBackground = function () {
+        try {
+          if (rp && savedVolume >= 0) {
+            rp.volume = savedVolume;
+            savedVolume = -1;
+          }
+        } catch (ignored) {
+        }
+      };
+      if (window.__rocoResetClock) {
+        window.__rocoResetClock();
+      }
+      window.__rocoPauseGame = function () {
+        try {
+          if (window.__rocoSetPaused) {
+            window.__rocoSetPaused(true);
+          }
+          if (rp && rp.pause) {
+            rp.pause();
+          }
+        } catch (ignored) {
+        }
+      };
+      window.__rocoResumeGame = function () {
+        try {
+          if (window.__rocoUnmuteForBackground) {
+            window.__rocoUnmuteForBackground();
+          }
+          if (window.__rocoSetPaused) {
+            window.__rocoSetPaused(false);
+          }
+          if (rp && rp.resume) {
+            rp.resume();
+          }
+        } catch (ignored) {
+        }
+      };
+
+      // 把渲染后端、画布尺寸、帧耗时等写进 logcat（ROCO_PERF 前缀），便于真机定位卡顿。
+      function reportPerf(tag) {
+        try {
+          var canvas = player.shadowRoot
+            ? player.shadowRoot.querySelector('canvas') : null;
+          var meta = rp.metadata || null;
+          var renderer = '';
+          try {
+            renderer = player.rendererDebugInfo ? String(player.rendererDebugInfo) : '';
+          } catch (ignored) {
+          }
+          if (!renderer && window.__rocoRendererLog) {
+            renderer = String(window.__rocoRendererLog);
+          }
+          renderer = renderer.replace(/%c/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 260);
+          console.log('ROCO_PERF ' + JSON.stringify({
+            tag: tag,
+            dpr: window.__rocoDprInfo ? window.__rocoDprInfo() : null,
+            canvas: canvas ? (canvas.width + 'x' + canvas.height) : '?',
+            css: canvas ? (canvas.clientWidth + 'x' + canvas.clientHeight) : '?',
+            viewport: window.innerWidth + 'x' + window.innerHeight,
+            movie: meta ? {
+              w: meta.width,
+              h: meta.height,
+              fps: meta.frameRate,
+              frames: meta.numFrames
+            } : null,
+            softwareRenderer: renderer.indexOf('Adapter Device Type: Cpu') >= 0
+              || /Used renderer:\s*canvas/i.test(renderer),
+            renderer: renderer,
+            clock: window.__rocoClock ? window.__rocoClock() : null,
+            text: window.__rocoTextStats ? window.__rocoTextStats() : null
+          }));
+        } catch (ignored) {
+        }
+      }
+      window.__rocoReportPerf = reportPerf;
+
+      function reportRendererName() {
+        try {
+          var log = window.__rocoRendererLog ? String(window.__rocoRendererLog) : '';
+          var match = /Used renderer:\s*([A-Za-z0-9_-]+)/.exec(log);
+          if (match && match[1]) {
+            console.log('ROCO_RENDERER ' + match[1]);
+          }
+        } catch (ignored) {
+        }
+      }
+      window.__rocoReportRenderer = reportRendererName;
+
+      window.__rocoDiagnostics = function () {
+        try {
+          var lines = [];
+          var clock = window.__rocoClock ? window.__rocoClock() : null;
+          if (clock) {
+            var fps = [];
+            for (var i = 0; i < clock.recent.length; i++) {
+              fps.push(clock.recent[i].fps.toFixed(1));
+            }
+            lines.push('实时帧率（最近 ' + fps.length + ' 秒）：'
+              + (fps.length ? fps.join(' / ') : '等待采样'));
+            lines.push('单帧耗时：' + clock.avgBusyMs + ' ms');
+            lines.push('页面状态：' + (clock.hidden ? '后台'
+              : (clock.paused ? '已暂停' : '运行中')));
+          }
+          var canvas = player.shadowRoot
+            ? player.shadowRoot.querySelector('canvas') : null;
+          if (canvas) {
+            lines.push('画布：' + canvas.width + '×' + canvas.height
+              + '（显示区域 ' + canvas.clientWidth + '×' + canvas.clientHeight + '）');
+          }
+          var dpr = window.__rocoDprInfo ? window.__rocoDprInfo() : null;
+          if (dpr) {
+            lines.push('渲染倍率：' + dpr.effective.toFixed(2)
+              + '（清晰度上限 ' + dpr.cap + '，像素预算 ' + dpr.budget
+              + '，预算上限倍率 ' + dpr.budgetCap.toFixed(2) + '）');
+          }
+          var text = window.__rocoTextStats ? window.__rocoTextStats() : null;
+          if (text) {
+            lines.push('文字测量缓存：命中率 ' + Math.round(text.hitRate * 100)
+              + '%，共 ' + text.entries + ' 条');
+          }
+          var meta = rp.metadata;
+          if (meta) {
+            lines.push('影片：' + meta.width + '×' + meta.height + '，'
+              + meta.frameRate + 'fps');
+          }
+          var log = window.__rocoRendererLog ? String(window.__rocoRendererLog) : '';
+          var match = /Used renderer:\s*([A-Za-z0-9_-]+)/.exec(log);
+          if (match) {
+            lines.push('实际渲染后端：' + match[1]);
+          }
+          return lines.join('\n');
+        } catch (error) {
+          return '读取诊断失败：' + error;
+        }
+      };
+
+      var loading = rp.load({
         url: 'https://res.17roco.qq.com/main.swf?' + Date.now(),
         parameters: {
           config: 'https://res.17roco.qq.com/Global.xml',
@@ -306,6 +738,17 @@
           pskey: tokens.pskey || ''
         }
       });
+      if (loading && loading.then) {
+        loading.then(function () {
+          reportRendererName();
+          setTimeout(function () { reportPerf('loaded'); }, 4000);
+        }).catch(function (error) {
+          console.error('ROCO_PROTO 游戏加载失败: '
+            + (error && error.message ? error.message : error));
+        });
+      }
+      setTimeout(reportRendererName, 3000);
+      setTimeout(function () { reportPerf('t+15s'); }, 15000);
       fallback.style.display = 'none';
     } catch (error) {
       fail('启动游戏失败: ' + (error && error.message ? error.message : error));

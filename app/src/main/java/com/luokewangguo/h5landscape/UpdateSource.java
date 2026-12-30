@@ -24,6 +24,6 @@ public enum UpdateSource {
                 }
             }
         }
-        return AUTO;
+        return MIRROR;
     }
 }

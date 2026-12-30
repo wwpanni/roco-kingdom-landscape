@@ -155,11 +155,11 @@ public final class UpdateManager {
 
     public UpdateSource getPreferredSource() {
         return UpdateSource.fromPreference(
-                preferences.getString(PREF_SOURCE, UpdateSource.AUTO.preferenceValue));
+                preferences.getString(PREF_SOURCE, UpdateSource.MIRROR.preferenceValue));
     }
 
     public void setPreferredSource(UpdateSource source) {
-        UpdateSource resolved = source == null ? UpdateSource.AUTO : source;
+        UpdateSource resolved = source == null ? UpdateSource.MIRROR : source;
         preferences.edit().putString(PREF_SOURCE, resolved.preferenceValue).apply();
     }
 
