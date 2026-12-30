@@ -129,6 +129,7 @@ public class MainActivity extends Activity {
     private String diagnosticsJsText = "";
     private String diagnosticsFullText = "";
     private int livePixelBudget;
+    private boolean gpuHighToastShown;
     private int loginDirConnections;
     private boolean loginZoneConnected;
     private boolean loginRecoveryCheckScheduled;
@@ -926,6 +927,10 @@ public class MainActivity extends Activity {
         if (destroyed || mode != MODE_RUFFLE || ruffleWebView == null) {
             return;
         }
+        if (!state.isAutoQualityEnabled()) {
+            state.log("显存占用 " + graphicsMb + "MB 偏高，自动画质保护已关闭，保持当前画质");
+            return;
+        }
         if (!(livePixelBudget > 210000)) {
             state.log("显存占用 " + graphicsMb + "MB 偏高，本次会话画质已在最低保护档");
             return;
@@ -935,10 +940,18 @@ public class MainActivity extends Activity {
         applyPixelBudgetLive();
         state.log("显存占用 " + graphicsMb + "MB 偏高，本次会话临时降低分辨率到 "
                 + livePixelBudget + " 像素");
+        if (!gpuHighToastShown) {
+            gpuHighToastShown = true;
+            Toast.makeText(this, R.string.gpu_high_toast, Toast.LENGTH_LONG).show();
+        }
     }
 
     private void handleGpuCritical(int graphicsMb) {
         if (destroyed || mode != MODE_RUFFLE || ruffleWebView == null) {
+            return;
+        }
+        if (!state.isAutoQualityEnabled()) {
+            state.log("显存占用 " + graphicsMb + "MB 过高，自动画质保护已关闭，跳过自动重载");
             return;
         }
         if (sessionRecoveryCount >= MAX_SESSION_RECOVERIES) {
@@ -1064,7 +1077,9 @@ public class MainActivity extends Activity {
             return;
         }
         state.log("Ruffle WebView 渲染进程退出");
-        state.recordRendererProcessGone();
+        if (state.isAutoQualityEnabled()) {
+            state.recordRendererProcessGone();
+        }
         if (sessionRecoveryCount >= MAX_SESSION_RECOVERIES) {
             state.log("自动恢复次数已达上限(" + MAX_SESSION_RECOVERIES + ")，请手动重新加载");
             WebView dead = ruffleWebView;
@@ -1092,7 +1107,9 @@ public class MainActivity extends Activity {
             return;
         }
         state.log("WebGL 渲染上下文丢失且未恢复");
-        state.recordContextLoss();
+        if (state.isAutoQualityEnabled()) {
+            state.recordContextLoss();
+        }
         if (sessionRecoveryCount >= MAX_SESSION_RECOVERIES) {
             state.log("自动恢复次数已达上限(" + MAX_SESSION_RECOVERIES + ")，请手动重新加载");
             showErrorDialog(getString(R.string.error_title),
@@ -1125,7 +1142,7 @@ public class MainActivity extends Activity {
         } else {
             return;
         }
-        if (actualTier > state.getRendererTier()) {
+        if (state.isAutoQualityEnabled() && actualTier > state.getRendererTier()) {
             state.setRendererTier(actualTier);
             state.log("实际渲染方式 " + name + "，下次启动使用兼容渲染档位 " + actualTier);
         }
@@ -1224,6 +1241,7 @@ public class MainActivity extends Activity {
     private static final int ACTION_EXIT = 8;
     private static final int ACTION_DIAGNOSTICS = 9;
     private static final int ACTION_CHOOSE_BACKGROUND = 10;
+    private static final int ACTION_CHOOSE_AUTO_QUALITY = 11;
 
     private void showMenu() {
         if (destroyed) {
@@ -1274,6 +1292,10 @@ public class MainActivity extends Activity {
             addMenuAction(primaryRows, getString(R.string.menu_render_title),
                     getString(renderLabelResId(state.getRenderLevel())),
                     ACTION_CHOOSE_RENDER, false);
+            addMenuAction(primaryRows, getString(R.string.menu_auto_quality_title),
+                    getString(state.isAutoQualityEnabled()
+                            ? R.string.auto_quality_on : R.string.auto_quality_off),
+                    ACTION_CHOOSE_AUTO_QUALITY, false);
             addMenuAction(primaryRows, getString(R.string.menu_background_title),
                     getString(state.isBackgroundKeepAlive()
                             ? R.string.background_keep : R.string.background_pause),
@@ -1383,6 +1405,9 @@ public class MainActivity extends Activity {
                 break;
             case ACTION_CHOOSE_BACKGROUND:
                 showBackgroundModeDialog();
+                break;
+            case ACTION_CHOOSE_AUTO_QUALITY:
+                showAutoQualityDialog();
                 break;
             case ACTION_EXIT:
                 finish();
@@ -1573,6 +1598,40 @@ public class MainActivity extends Activity {
                             getString(nextKeep
                                     ? R.string.background_keep : R.string.background_pause)),
                             Toast.LENGTH_LONG).show();
+                });
+    }
+
+    private void showAutoQualityDialog() {
+        boolean enabled = state.isAutoQualityEnabled();
+        showChoiceDialog(
+                getString(R.string.auto_quality_title),
+                getString(R.string.choice_auto_quality_subtitle),
+                new String[]{
+                        getString(R.string.auto_quality_on),
+                        getString(R.string.auto_quality_off)
+                },
+                new String[]{
+                        getString(R.string.choice_auto_quality_on_desc),
+                        getString(R.string.choice_auto_quality_off_desc)
+                },
+                enabled ? 0 : 1,
+                index -> {
+                    boolean nextEnabled = index == 0;
+                    if (nextEnabled == state.isAutoQualityEnabled()) {
+                        return;
+                    }
+                    state.setAutoQualityEnabled(nextEnabled);
+                    if (nextEnabled) {
+                        gpuHighToastShown = false;
+                        Toast.makeText(this, R.string.auto_quality_enabled_toast,
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        state.resetAutomaticQuality();
+                        livePixelBudget = state.getPixelBudget();
+                        applyPixelBudgetLive();
+                        Toast.makeText(this, R.string.auto_quality_disabled_toast,
+                                Toast.LENGTH_LONG).show();
+                    }
                 });
     }
 

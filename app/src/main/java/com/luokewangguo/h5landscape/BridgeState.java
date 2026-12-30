@@ -43,6 +43,7 @@ final class BridgeState {
     private static final String KEY_LAST_EXIT_TS = "stability_last_exit_ts_v1";
     private static final String KEY_CRASH_STREAK = "stability_crash_streak_v1";
     private static final String KEY_BACKGROUND_MODE = "background_mode";
+    private static final String KEY_AUTO_QUALITY = "auto_quality_protection";
     private static final String BACKGROUND_PAUSE = "pause";
     private static final String BACKGROUND_KEEP = "keep";
     // 0=最高画质（121 万像素），5=最低保护档（21 万像素）。
@@ -382,6 +383,18 @@ final class BridgeState {
         synchronized (lock) {
             return BACKGROUND_KEEP.equals(
                     preferences.getString(KEY_BACKGROUND_MODE, BACKGROUND_KEEP));
+        }
+    }
+
+    boolean isAutoQualityEnabled() {
+        synchronized (lock) {
+            return preferences.getBoolean(KEY_AUTO_QUALITY, true);
+        }
+    }
+
+    void setAutoQualityEnabled(boolean enabled) {
+        synchronized (lock) {
+            preferences.edit().putBoolean(KEY_AUTO_QUALITY, enabled).commit();
         }
     }
 

@@ -85,6 +85,16 @@
 
     <!-- 性能与诊断 -->
     <string name="menu_diagnostics">性能与诊断</string>
+    <string name="menu_auto_quality_title">自动画质保护</string>
+    <string name="auto_quality_title">自动画质保护</string>
+    <string name="auto_quality_on">开启</string>
+    <string name="auto_quality_off">关闭</string>
+    <string name="choice_auto_quality_subtitle">关闭后不会自动降低清晰度和分辨率</string>
+    <string name="choice_auto_quality_on_desc">显存偏高、连续闪退或渲染异常时自动降低分辨率和渲染方式，优先保证能玩</string>
+    <string name="choice_auto_quality_off_desc">始终保持当前清晰度和分辨率，不自动降低</string>
+    <string name="auto_quality_enabled_toast">已开启自动画质保护</string>
+    <string name="auto_quality_disabled_toast">已关闭自动画质保护，画质已恢复；渲染方式如需恢复，请重新加载游戏</string>
+    <string name="gpu_high_toast">显存偏高，已临时降低分辨率（可在返回菜单关闭自动画质保护）</string>
     <string name="menu_background_title">后台运行</string>
     <string name="background_title">后台运行</string>
     <string name="background_pause">省电（暂停）</string>
@@ -95,11 +105,11 @@
     <string name="background_switched">后台运行已切换为：%1$s，重新加载游戏后生效</string>
     <string name="diagnostics_title">性能与诊断</string>
     <string name="diagnostics_copy">复制信息</string>
-    <string name="diagnostics_reset_auto">恢复自动画质</string>
+    <string name="diagnostics_reset_auto">恢复画质</string>
     <string name="diagnostics_copied">诊断信息已复制</string>
     <string name="diagnostics_copy_failed">复制失败</string>
-    <string name="diagnostics_reset_done">已恢复自动画质；渲染方式将在下次重新加载游戏后生效</string>
+    <string name="diagnostics_reset_done">已恢复默认画质；渲染方式将在下次重新加载游戏后生效</string>
     <string name="ruffle_recovery_failed">游戏页面多次异常退出，已停止自动恢复。点击重试重新加载。</string>
     <string name="renderer_recovery_toast">渲染异常，已自动切换兼容方式并重新加载</string>
-    <string name="gpu_recovery_toast">显存占用过高，已自动降低画质并重新加载画面</string>
+    <string name="gpu_recovery_toast">显存占用过高，已自动降低画质并重新加载（可在返回菜单关闭该保护）</string>
 </resources>

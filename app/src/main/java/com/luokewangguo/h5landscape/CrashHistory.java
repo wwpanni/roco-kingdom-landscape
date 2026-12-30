@@ -45,12 +45,19 @@ final class CrashHistory {
                                 || reason == ApplicationExitInfo.REASON_SIGNALED
                                 || reason == ApplicationExitInfo.REASON_ANR;
                         if (crashed) {
-                            state.recordCrash();
-                            state.log("检测到上次异常退出(reason=" + reason
-                                    + ")，自动画质档位=" + state.getPixelLevel()
-                                    + "，渲染档位=" + state.getRendererTier());
+                            if (state.isAutoQualityEnabled()) {
+                                state.recordCrash();
+                                state.log("检测到上次异常退出(reason=" + reason
+                                        + ")，自动画质档位=" + state.getPixelLevel()
+                                        + "，渲染档位=" + state.getRendererTier());
+                            } else {
+                                state.log("检测到上次异常退出(reason=" + reason
+                                        + ")，自动画质保护已关闭，不调整画质");
+                            }
                         } else {
-                            state.recordCleanRun();
+                            if (state.isAutoQualityEnabled()) {
+                                state.recordCleanRun();
+                            }
                         }
                     }
                     evaluated = true;
@@ -61,10 +68,16 @@ final class CrashHistory {
         }
         if (!evaluated) {
             if (state.isRunActive()) {
-                state.recordCrash();
-                state.log("上次运行未正常退出，自动画质档位=" + state.getPixelLevel());
+                if (state.isAutoQualityEnabled()) {
+                    state.recordCrash();
+                    state.log("上次运行未正常退出，自动画质档位=" + state.getPixelLevel());
+                } else {
+                    state.log("上次运行未正常退出，自动画质保护已关闭，不调整画质");
+                }
             } else {
-                state.recordCleanRun();
+                if (state.isAutoQualityEnabled()) {
+                    state.recordCleanRun();
+                }
             }
         }
         state.setRunActive(true);
